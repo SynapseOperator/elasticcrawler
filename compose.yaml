@@ -1,0 +1,88 @@
+name: elasticcrawler
+services:
+  simweb:
+    build: .
+    command: ["serve", "--config", "${SIMWEB_CONFIG:-configs/small.toml}", "--bind", "0.0.0.0", "--port", "80"]
+    ports:
+      - "127.0.0.1:${SIMWEB_PORT:-8080}:80"
+    volumes:
+      - ./configs:/app/configs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; assert urlopen('http://127.0.0.1/healthz', timeout=2).read() == b'ok\\n'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      default:
+        # Docker's embedded DNS resolves the complete formal fixture on this network.
+        aliases: [
+          site-001.sim, site-002.sim, site-003.sim, site-004.sim, site-005.sim,
+          site-006.sim, site-007.sim, site-008.sim, site-009.sim, site-010.sim,
+          site-011.sim, site-012.sim, site-013.sim, site-014.sim, site-015.sim,
+          site-016.sim, site-017.sim, site-018.sim, site-019.sim, site-020.sim,
+          site-021.sim, site-022.sim, site-023.sim, site-024.sim, site-025.sim,
+          site-026.sim, site-027.sim, site-028.sim, site-029.sim, site-030.sim,
+          site-031.sim, site-032.sim, site-033.sim, site-034.sim, site-035.sim,
+          site-036.sim, site-037.sim, site-038.sim, site-039.sim, site-040.sim,
+          site-041.sim, site-042.sim, site-043.sim, site-044.sim, site-045.sim,
+          site-046.sim, site-047.sim, site-048.sim, site-049.sim, site-050.sim,
+          site-051.sim, site-052.sim, site-053.sim, site-054.sim, site-055.sim,
+          site-056.sim, site-057.sim, site-058.sim, site-059.sim, site-060.sim,
+          site-061.sim, site-062.sim, site-063.sim, site-064.sim, site-065.sim,
+          site-066.sim, site-067.sim, site-068.sim, site-069.sim, site-070.sim,
+          site-071.sim, site-072.sim, site-073.sim, site-074.sim, site-075.sim,
+          site-076.sim, site-077.sim, site-078.sim, site-079.sim, site-080.sim,
+          site-081.sim, site-082.sim, site-083.sim, site-084.sim, site-085.sim,
+          site-086.sim, site-087.sim, site-088.sim, site-089.sim, site-090.sim,
+          site-091.sim, site-092.sim, site-093.sim, site-094.sim, site-095.sim,
+          site-096.sim, site-097.sim, site-098.sim, site-099.sim, site-100.sim,
+          site-101.sim, site-102.sim, site-103.sim, site-104.sim, site-105.sim,
+          site-106.sim, site-107.sim, site-108.sim, site-109.sim, site-110.sim,
+          site-111.sim, site-112.sim, site-113.sim, site-114.sim, site-115.sim,
+          site-116.sim, site-117.sim, site-118.sim, site-119.sim, site-120.sim,
+          site-121.sim, site-122.sim, site-123.sim, site-124.sim, site-125.sim,
+          site-126.sim, site-127.sim, site-128.sim, site-129.sim, site-130.sim,
+          site-131.sim, site-132.sim, site-133.sim, site-134.sim, site-135.sim,
+          site-136.sim, site-137.sim, site-138.sim, site-139.sim, site-140.sim,
+          site-141.sim, site-142.sim, site-143.sim, site-144.sim, site-145.sim,
+          site-146.sim, site-147.sim, site-148.sim, site-149.sim, site-150.sim,
+          site-151.sim, site-152.sim, site-153.sim, site-154.sim, site-155.sim,
+          site-156.sim, site-157.sim, site-158.sim, site-159.sim, site-160.sim,
+          site-161.sim, site-162.sim, site-163.sim, site-164.sim, site-165.sim,
+          site-166.sim, site-167.sim, site-168.sim, site-169.sim, site-170.sim,
+          site-171.sim, site-172.sim, site-173.sim, site-174.sim, site-175.sim,
+          site-176.sim, site-177.sim, site-178.sim, site-179.sim, site-180.sim,
+          site-181.sim, site-182.sim, site-183.sim, site-184.sim, site-185.sim,
+          site-186.sim, site-187.sim, site-188.sim, site-189.sim, site-190.sim,
+          site-191.sim, site-192.sim, site-193.sim, site-194.sim, site-195.sim,
+          site-196.sim, site-197.sim, site-198.sim, site-199.sim, site-200.sim
+        ]
+
+  redis:
+    image: redis:8.4.8-trixie@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    environment:
+      POSTGRES_DB: elasticcrawler
+      POSTGRES_USER: elasticcrawler
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make setup or set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "elasticcrawler", "-d", "elasticcrawler"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  redis-data:
+  postgres-data:

@@ -1,0 +1,29 @@
+# Delivery roadmap
+
+| Phase | Deliverable | Acceptance evidence |
+| --- | --- | --- |
+| P0 | Synthetic HTTP corpus, oracle, development services and CI | Verified graph from seed, reproducible exports, real HTTP samples, healthy Compose services |
+| P1 | Single-node asyncio fetcher with bounded I/O, thread-pool parser and optional process pool | Crawl a small SimWeb run through links and compare records, bytes and edges with the oracle |
+| P2 | Streams, exact URL admission, PostgreSQL persistence | End-to-end delivery and replay-safe results |
+| P3 | Host partitions, consistent hashing, membership and leases | Ownership traces during join, leave and lease expiry |
+| P4 | Reclaim, fencing, backpressure and termination | Crash and pause/resume runs finish with exact coverage and durable derived work |
+| P5 | Run control, metrics and dashboards | A run can be inspected from seed admission through completion |
+| P6 | Kubernetes workloads and KEDA | Scale-out and graceful scale-in with pending work |
+| P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
+| P8 | Consolidation, technical report and demonstration | Independent reproduction from a clean checkout |
+
+## Planned experiments
+
+Only the self-hosted SimWeb target is eligible for load testing. Record configuration and oracle digest, code and image revisions, resources, concurrency and cache state. Run each condition at least three times. Publish per-trial observations with mean and standard deviation.
+
+| ID | Comparison or intervention | Measurements |
+| --- | --- | --- |
+| E1 | Full HTTP discovery versus independent truth | Coverage, duplicate requests, byte/edge agreement |
+| E2 | Async versus threaded fetch; thread versus process parsing under identical input | Throughput, memory, concurrency and transfer overhead |
+| E3 | Scale Fetcher and Parser replicas | Throughput, speedup, parallel efficiency |
+| E4 | Interrupt a worker mid-delivery | Time to reclaim, duplicates and missing pages |
+| E5 | Add a member to the partition owners | Moved partitions under consistent and modulo hashing |
+| E6 | Inject seeds and drain the parse queue | Lag, PEL, replica curve and scaling delay |
+| E7 | Exact set versus Bloom configurations | Memory, observed false positives and missed targets |
+
+P0 graph counts describe the target. HTTP coverage, worker recovery, and scaling measurements belong to later experiments.

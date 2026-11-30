@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a scoped improvement.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem should the project solve?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Proposed behavior and acceptance criteria
+      description: Identify the relevant roadmap phase and how you would test the change.
+    validations:
+      required: true
