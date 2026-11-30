@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -116,3 +117,23 @@ def test_reconcile_http_on_every_site(tmp_path):
     assert report["truth_sha256"] == report["repeat_sha256"]
     assert report["http_samples_matched"] == config.sites
     assert report["graph"]["reachable_pages"] == config.pages
+
+
+def test_failed_rerun_archives_previous_success(tmp_path, monkeypatch):
+    report = tmp_path / "report.json"
+    prior = b'{"http_samples_matched": 4}\n'
+    report.write_bytes(prior)
+    script = "scripts/validate_formal.py"
+    monkeypatch.setattr(
+        sys, "argv", [script, "--config", "configs/small.toml", "--output-dir", str(tmp_path)]
+    )
+
+    def offline(*args):
+        raise OSError("HTTP endpoint unavailable")
+
+    monkeypatch.setattr("elasticcrawler.simweb.server.create_server", offline)
+    with pytest.raises(OSError, match="HTTP endpoint unavailable"):
+        runpy.run_path(script, run_name="__main__")
+    assert (tmp_path / "truth.jsonl").is_file()
+    assert not report.exists()
+    assert (tmp_path / "previous-report.json").read_bytes() == prior

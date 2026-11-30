@@ -88,6 +88,10 @@ def main() -> None:
     config = Config.from_file(args.config)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     truth = args.output_dir / "truth.jsonl"
+    report_path = args.output_dir / "report.json"
+    # A failed rerun must never pair the previous success with newly exported truth.
+    if report_path.exists():
+        report_path.replace(args.output_dir / "previous-report.json")
     start = time.perf_counter()
     export_truth(config, truth)
     first_seconds = time.perf_counter() - start
@@ -120,7 +124,6 @@ def main() -> None:
         "http_samples_matched": len(samples),
         "http_samples": samples,
     }
-    report_path = args.output_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if k != "http_samples"}, indent=2))
     print(f"Full evidence: {report_path}")
