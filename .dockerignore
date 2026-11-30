@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!src/
+!src/**
+!configs/
+!configs/*.toml
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/
