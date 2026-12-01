@@ -116,7 +116,7 @@ function overview(d) {
       <h2>Run progress</h2>
       <p>Current execution and crawl totals</p>
       </div>
-      <div>${runSelect()} ${state.grafanaUrl ? `<a class="button" href="${esc(state.grafanaUrl)}" target="_blank" rel="noopener noreferrer">Grafana ↗</a>` : ""}</div>
+      <div>${runSelect()} ${state.grafanaUrl ? `<a class="button" href="${esc(state.grafanaUrl.replace(/\/+$/, "") + "/d/ec-overview/overview?var-run=" + encodeURIComponent(state.runId))}" target="_blank" rel="noopener noreferrer">Grafana ↗</a>` : ""}</div>
       </div>
       <div class="detail">
       <div>
