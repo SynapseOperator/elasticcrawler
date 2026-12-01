@@ -24,6 +24,7 @@ services:
   fetcher:
     <<: *distributed
     command: ["fetch-worker"]
+    stop_grace_period: 30s
 
   parser:
     <<: *distributed

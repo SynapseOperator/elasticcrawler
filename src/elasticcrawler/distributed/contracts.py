@@ -1,4 +1,4 @@
-"""Version-one Redis stream payloads. Binary bodies never pass through a text codec."""
+"""Legacy and partitioned Redis contracts. Entity bodies remain raw bytes."""
 
 import hashlib
 import math
@@ -20,11 +20,13 @@ class Frontier:
     source_url: str
     depth: int
     partition: int = 0
+    schema_version: int = 1
+    frontier_stream: str = ""
 
     @classmethod
     def decode(cls, fields: dict[bytes, bytes], run_id: str) -> "Frontier":
         try:
-            version = fields[b"schema_version"]
+            version = int(fields[b"schema_version"])
             url = fields[b"canonical_url"].decode()
             value = cls(
                 fields[b"run_id"].decode(),
@@ -33,13 +35,21 @@ class Frontier:
                 fields[b"source_url"].decode(),
                 int(fields[b"depth"]),
                 int(fields[b"partition"]),
+                version,
+                fields[b"frontier_stream"].decode() if version == 2 else "",
             )
         except (KeyError, ValueError) as exc:
             raise ValueError("invalid frontier fields") from exc
         if (
-            version != b"1"
+            version not in (1, 2)
             or value.run_id != run_id
-            or value.partition != 0
+            or not 0 <= value.partition < 64
+            or (version == 1 and value.partition != 0)
+            or (
+                version == 2
+                and value.frontier_stream
+                != f"ec:{{{run_id}}}:frontier:{value.partition}:{value.depth}"
+            )
             or value.depth < 0
             or value.task_id != task_id(run_id, url)
             or normalize_url(url) != url
@@ -66,6 +76,12 @@ class Page:
     fetch_seconds: float
     error: str | None
     fetcher: str
+    schema_version: int = 1
+    frontier_stream: str = ""
+    frontier_id: str = ""
+    owner_node: str = ""
+    fetch_session: str = ""
+    fencing_token: int = 0
 
     @property
     def body_bytes(self) -> int:
@@ -89,6 +105,8 @@ class Page:
             response.fetch_seconds,
             response.error,
             fetcher,
+            task.schema_version,
+            task.frontier_stream,
         )
 
     @classmethod
@@ -113,6 +131,12 @@ class Page:
                 float(fields[b"fetch_seconds"]),
                 fields[b"error"].decode() or None,
                 fields[b"fetcher"].decode(),
+                task.schema_version,
+                task.frontier_stream,
+                fields[b"frontier_id"].decode() if task.schema_version == 2 else "",
+                fields[b"owner_node"].decode() if task.schema_version == 2 else "",
+                fields[b"fetch_session"].decode() if task.schema_version == 2 else "",
+                int(fields[b"fencing_token"]) if task.schema_version == 2 else 0,
             )
             declared = int(fields[b"body_bytes"])
         except (KeyError, ValueError) as exc:
@@ -122,6 +146,15 @@ class Page:
             or not page.fetcher
             or page.requested_url != task.canonical_url
             or page.fetch_attempts < 0
+            or (
+                task.schema_version == 2
+                and (
+                    not page.frontier_id
+                    or not page.owner_node
+                    or not page.fetch_session
+                    or page.fencing_token < 1
+                )
+            )
             or not math.isfinite(page.fetch_seconds)
             or page.fetch_seconds < 0
             or (not page.error and (page.status is None or not 200 <= page.status < 300))
@@ -130,8 +163,8 @@ class Page:
         return page
 
     def encode(self) -> dict[str, str | int | bytes]:
-        return {
-            "schema_version": "1",
+        fields = {
+            "schema_version": str(self.schema_version),
             "run_id": self.run_id,
             "task_id": self.task_id,
             "canonical_url": self.canonical_url,
@@ -149,3 +182,12 @@ class Page:
             "error": self.error or "",
             "fetcher": self.fetcher,
         }
+        if self.schema_version == 2:
+            fields.update(
+                frontier_stream=self.frontier_stream,
+                frontier_id=self.frontier_id,
+                owner_node=self.owner_node,
+                fetch_session=self.fetch_session,
+                fencing_token=self.fencing_token,
+            )
+        return fields

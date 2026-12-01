@@ -5,6 +5,8 @@ local prefix = KEYS[1] .. ':'
 local meta, admitted, states = prefix..'meta', prefix..'admitted', prefix..'states'
 local layers, hosts, host_counts = prefix..'layers', prefix..'hosts', prefix..'host_counts'
 local pages = prefix..'pages'
+local registry, routing = prefix..'frontiers', prefix..'host_partitions'
+local totals, completions = prefix..'partition_admitted', prefix..'partition_completed'
 local op, run_id = ARGV[1], ARGV[2]
 local function valid(ok, why)
     if not ok then error('ElasticCrawler: '..why, 0) end
@@ -22,7 +24,7 @@ end
 local function get(k, f) return redis.call('HGET', k, f) end
 local function count(k, f) return number(get(k,f) or '0') end
 local function add(k,f,n) return redis.call('HINCRBY',k,f,n) end
-local function frontier(d) return prefix..'frontier:0:'..d end
+local function frontier(d,p) return prefix..'frontier:'..(p or '0')..':'..d end
 local function group(k, name)
     typed(k, 'stream', false)
     local groups = redis.call('XINFO','GROUPS',k)
@@ -42,22 +44,31 @@ end
 if op == 'init' then
     typed(meta,'hash',true)
     if kind(meta) ~= 'none' then
-        valid(get(meta,'digest') == ARGV[3], 'run configuration mismatch')
+        valid(get(meta,'digest') == ARGV[3] and
+              (get(meta,'partition_count') or '1')==ARGV[8], 'run configuration mismatch')
         return 0
     end
-    for _,k in ipairs({admitted,states,layers,hosts,host_counts,pages,frontier(0)}) do
+    for _,k in ipairs({admitted,states,layers,hosts,host_counts,pages,frontier(0),registry,routing,totals,completions}) do
         valid(kind(k) == 'none','orphaned run state')
     end
     for i=4,7 do number(ARGV[i]) end
-    valid(#ARGV >= 8 and ARGV[3] ~= '', 'missing configuration')
-    init_group(frontier(0),'fetchers')
+    local partitions = number(ARGV[8])
+    valid(partitions>=1 and partitions<=64 and #ARGV>=10 and (#ARGV-8)%2==0
+        and ARGV[3] ~= '', 'invalid partition/host configuration')
+    for i=9,#ARGV,2 do
+        valid(#ARGV[i]>0 and number(ARGV[i+1])<partitions,'invalid host partition')
+    end
+    if partitions==1 then init_group(frontier(0),'fetchers') end
     init_group(pages,'parsers')
-    redis.call('SADD',hosts,unpack(ARGV,8))
+    for i=9,#ARGV,2 do
+        redis.call('SADD',hosts,ARGV[i])
+        if partitions>1 then redis.call('HSET',routing,ARGV[i],ARGV[i+1]) end
+    end
     redis.call('HSET',layers,'0','0')
     redis.call('HSET',meta,'status','running','digest',ARGV[3],'sealed','0','depth','0',
         'max_depth',ARGV[4],'max_pages',ARGV[5],'per_host_pages',ARGV[6],'max_url_length',ARGV[7],
         'outstanding','0','admitted','0','succeeded','0','failed','0','pages_backlog','0',
-        'duplicates','0','limited','0','out_of_scope','0')
+        'duplicates','0','limited','0','out_of_scope','0','partition_count',ARGV[8])
     return 1
 end
 typed(meta,'hash',false)
@@ -83,12 +94,17 @@ local succeeded = number(get(meta,'succeeded'))
 local failed = number(get(meta,'failed'))
 local backlog = number(get(meta,'pages_backlog'))
 local depth = number(get(meta,'depth'))
+local partitions=number(get(meta,'partition_count') or '1')
+local partitioned=partitions>1
 valid(redis.call('SCARD',admitted)==total and redis.call('HLEN',states)==total
     and total==outstanding+succeeded+failed and backlog<=outstanding, 'inconsistent task accounting')
 if op == 'admit' then
     valid(status=='running', 'run is closed')
     typed(hosts,'set',false)
     typed(host_counts,'hash',true)
+    if partitioned then
+        typed(registry,'set',true); typed(routing,'hash',false); typed(totals,'hash',true)
+    end
     local level, source, parent = number(ARGV[3]), ARGV[4], ARGV[5]
     local n=(#ARGV-5)/3
     valid(n>0 and n<=128 and n==math.floor(n), 'invalid admission batch')
@@ -110,7 +126,7 @@ if op == 'admit' then
     local per_host = number(get(meta,'per_host_pages'))
     local max_len = number(get(meta,'max_url_length'))
     count(meta,'duplicates'); count(meta,'limited'); count(meta,'out_of_scope'); count(layers,tostring(level))
-    local fresh, local_seen, occupancy = {}, {}, {}
+    local fresh, local_seen, occupancy, destinations = {}, {}, {}, {}
     local repeated, limited, outside = 0,0,0
     for i=6,#ARGV,3 do
         local url,id,host=ARGV[i],ARGV[i+1],ARGV[i+2]
@@ -123,21 +139,48 @@ if op == 'admit' then
                 limited=limited+1
             else
                 valid(redis.call('HEXISTS',states,id)==0, 'conflicting task identity')
-                fresh[#fresh+1]={url,id,host}
+                local p='0'
+                if partitioned then
+                    p=get(routing,host)
+                    valid(p and number(p)<partitions,'invalid host partition')
+                end
+                fresh[#fresh+1]={url,id,host,p}
+                destinations[p]=(destinations[p] or 0)+1
                 local_seen[url]=true
                 occupancy[host]=occupancy[host]+1
             end
         end
     end
     if #fresh>0 then
-        local stream=frontier(level)
-        init_group(stream,'fetchers')
+        -- Inspect *every* touched stream before creating any groups or publishing.
+        for p,_ in pairs(destinations) do
+            if partitioned then count(totals,p) end
+            local stream=frontier(level,p)
+            if kind(stream)~='none' then group(stream,'fetchers') end
+            if partitioned then
+                valid((kind(stream)~='none')==(redis.call('SISMEMBER',registry,stream)==1),
+                      'unregistered or missing frontier stream')
+            end
+        end
+        for p,n in pairs(destinations) do
+            local stream=frontier(level,p)
+            init_group(stream,'fetchers')
+            if partitioned then
+                redis.call('SADD',registry,stream)
+                add(totals,p,n)
+            end
+        end
         for _,entry in ipairs(fresh) do
-            local url,id,host=unpack(entry)
-            local mid=redis.call('XADD',stream,'*','schema_version','1','run_id',run_id,'task_id',id,
-                'canonical_url',url,'source_url',source,'depth',level,'partition','0')
+            local url,id,host,p=unpack(entry)
+            local stream=frontier(level,p)
+            local fields={'schema_version',partitioned and '2' or '1','run_id',run_id,'task_id',id,
+                'canonical_url',url,'source_url',source,'depth',level,'partition',p}
+            if partitioned then
+                fields[#fields+1]='frontier_stream'; fields[#fields+1]=stream
+            end
+            local mid=redis.call('XADD',stream,'*',unpack(fields))
             redis.call('SADD',admitted,url)
-            redis.call('HSET',states,id,'F:'..level..':'..mid)
+            redis.call('HSET',states,id,'F:'..level..':'..(partitioned and p..':' or '')..mid)
             add(host_counts,host,1)
         end
         add(layers,tostring(level),#fresh)
@@ -149,32 +192,104 @@ if op == 'admit' then
     if outside>0 then add(meta,'out_of_scope',outside) end
     return #fresh
 end
+if op=='read_owned' then
+    valid(partitioned, 'partition leases require schema 2')
+    if status~='running' then return {} end
+    local node,session,limit,old=ARGV[3],ARGV[4],number(ARGV[5]),ARGV[6]
+    valid(limit>0 and (#ARGV-6)%2==0, 'invalid read batch')
+    local batches={}
+    for i=7,#ARGV,2 do
+        local p,token=ARGV[i],ARGV[i+1]
+        if authorized(prefix,node,session,p,token,true) then
+            local stream=frontier(depth,p)
+            if redis.call('EXISTS',stream)==1 then
+                local rows=nil
+                if old~='' then
+                    local entries=redis.call('XPENDING',stream,'fetchers','-','+',limit,old)
+                    if #entries>0 then
+                        local ids={}
+                        for _,r in ipairs(entries) do ids[#ids+1]=r[1] end
+                        rows=redis.call('XCLAIM',stream,'fetchers',session,0,unpack(ids))
+                    end
+                else
+                    local reply=redis.call('XREADGROUP','GROUP','fetchers',session,
+                        'COUNT',limit,'STREAMS',stream,'>')
+                    if reply then rows=reply[1][2] end
+                end
+                if rows and #rows>0 then
+                    batches[#batches+1]={stream,rows}
+                    limit=limit-#rows
+                    if limit==0 then break end
+                end
+            end
+        else
+            denied(prefix,node,session,p,token,old=='' and 'read' or 'claim')
+        end
+    end
+    return batches
+end
 if op == 'publish' or op == 'finish' then
     local id,mid,level=ARGV[3],ARGV[4],number(ARGV[5])
+    local p=ARGV[6]
+    valid(number(p)<partitions,'partition outside run')
     local state=get(states,id)
     valid(state, 'unknown task')
     local fetching=op=='publish'
+    if fetching and partitioned then
+        if status~='running' or not authorized(prefix,ARGV[7],ARGV[8],p,ARGV[9],false) then
+            denied(prefix,ARGV[7],ARGV[8],p,ARGV[9],'publish')
+            return redis.error_reply('STALE_LEASE publication refused')
+        end
+    end
     if state=='S' or state=='E' or (fetching and string.sub(state,1,2)=='P:') then return 0 end
+    local location=level..':'..(partitioned and p..':' or '')
     valid(status=='running' and level==depth and
-        state==(fetching and 'F:' or 'P:')..level..':'..mid,'invalid stage or message identity')
-    local stream=fetching and frontier(level) or pages
+        state==(fetching and 'F:' or 'P:')..location..mid,'invalid stage or message identity')
+    local stream=fetching and frontier(level,p) or pages
     local cg=fetching and 'fetchers' or 'parsers'
     group(stream,cg)
-    valid(#redis.call('XPENDING',stream,cg,mid,mid,1)==1, 'message must be pending')
+    local pending=redis.call('XPENDING',stream,cg,mid,mid,1)
+    valid(#pending==1, 'message must be pending')
+    if fetching and partitioned and pending[1][2]~=ARGV[8] then
+        denied(prefix,ARGV[7],ARGV[8],p,ARGV[9],'pending_owner')
+        return redis.error_reply('STALE_LEASE pending entry belongs to another consumer')
+    end
     if fetching then
         group(pages,'parsers')
-        local next_id=redis.call('XADD',pages,'*',unpack(ARGV,6))
-        redis.call('HSET',states,id,'P:'..level..':'..next_id)
+        if partitioned then
+            -- Verify the outgoing envelope against its actual source entry. A valid
+            -- lease on one stream cannot authorize a payload naming another.
+            local payload={}
+            for i=10,#ARGV,2 do payload[ARGV[i]]=ARGV[i+1] end
+            local source=redis.call('XRANGE',stream,mid,mid)
+            valid(#source==1, 'missing frontier source')
+            local original={}
+            for i=1,#source[1][2],2 do original[source[1][2][i]]=source[1][2][i+1] end
+            valid(payload.schema_version=='2' and payload.run_id==run_id and
+                  payload.task_id==original.task_id and payload.canonical_url==original.canonical_url and
+                  payload.source_url==original.source_url and payload.partition==p and
+                  payload.depth==tostring(level) and payload.frontier_stream==stream and
+                  payload.frontier_id==mid and payload.owner_node==ARGV[7] and
+                  payload.fetcher==ARGV[8] and payload.fetch_session==ARGV[8] and
+                  payload.fencing_token==ARGV[9], 'page does not match authorized source entry')
+        end
+        local next_id=redis.call('XADD',pages,'*',unpack(ARGV,10))
+        redis.call('HSET',states,id,'P:'..location..next_id)
         add(meta,'pages_backlog',1)
     else
         local left=count(layers,tostring(level))
-        valid(outstanding>0 and left>0 and backlog>0 and (ARGV[6]=='S' or ARGV[6]=='E'),
+        valid(outstanding>0 and left>0 and backlog>0 and (ARGV[7]=='S' or ARGV[7]=='E'),
             'invalid completion counters')
-        redis.call('HSET',states,id,ARGV[6])
+        if partitioned then
+            typed(completions,'hash',true); typed(totals,'hash',false)
+            valid(count(completions,p)<count(totals,p),'invalid partition completion count')
+            add(completions,p,1)
+        end
+        redis.call('HSET',states,id,ARGV[7])
         add(layers,tostring(level),-1)
         add(meta,'outstanding',-1)
         add(meta,'pages_backlog',-1)
-        add(meta,ARGV[6]=='S' and 'succeeded' or 'failed',1)
+        add(meta,ARGV[7]=='S' and 'succeeded' or 'failed',1)
     end
     redis.call('XACK',stream,cg,mid)
     return 1
@@ -182,21 +297,34 @@ end
 if op=='advance' then
     if status~='running' then return status end
     if get(meta,'sealed')~='1' or count(layers,tostring(depth))>0 then return status end
-    local current=group(frontier(depth),'fetchers')
+    local function drained(d)
+        for p=0,partitions-1 do
+            local stream=frontier(d,p)
+            if not partitioned or redis.call('SISMEMBER',registry,stream)==1 then
+                local g=group(stream,'fetchers')
+                if g.pending>0 or g.lag>0 then return false end
+            end
+        end
+        return true
+    end
     local pg=group(pages,'parsers')
-    if current.pending>0 or current.lag>0 or pg.pending>0 or pg.lag>0 or backlog>0 then return status end
+    if not drained(depth) or pg.pending>0 or pg.lag>0 or backlog>0 then return status end
     if number(ARGV[3])~=0 then return status end
     local next_depth=tostring(depth+1)
     if outstanding>0 then
         valid(count(layers,next_depth)==outstanding,'unaccounted layer work')
-        group(frontier(depth+1),'fetchers')
+        if not partitioned then group(frontier(depth+1),'fetchers') end
         redis.call('HSET',meta,'depth',next_depth)
         return status
     end
     if ARGV[4]~='1' then return status end
     for _,d in ipairs(redis.call('HKEYS',layers)) do
-        local g=group(frontier(d),'fetchers')
-        if g.pending>0 or g.lag>0 or count(layers,d)~=0 then return status end
+        if not drained(d) or count(layers,d)~=0 then return status end
+    end
+    if partitioned then
+        for p=0,partitions-1 do
+            valid(count(completions,tostring(p))==count(totals,tostring(p)),'partition work remains')
+        end
     end
     if count(meta,'limited')>0 then status='limited'
     elseif failed>0 then status='completed_with_failures'

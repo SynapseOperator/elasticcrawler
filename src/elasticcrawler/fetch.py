@@ -41,6 +41,7 @@ class FetchOptions:
     max_redirects: int = 5
     fault_mode: bool = False
     max_url_length: int = 4096
+    same_host_redirects_only: bool = False
 
     def __post_init__(self) -> None:
         address = ip_address(self.endpoint_ip)
@@ -179,6 +180,8 @@ class Fetcher:
         async with self._start[host]:
             while (remaining := self._next_start[host] - perf_counter()) > 0:
                 await asyncio.sleep(remaining)
+            if ctx["authorize"] is not None:
+                ctx["authorize"]()
             sent = perf_counter()
             self._next_start[host] = sent + 1 / self.options.rate
         if ctx["sent_at"] is None:
@@ -199,7 +202,9 @@ class Fetcher:
             if not retry and self.page_get_observer is not None:
                 self.page_get_observer(url)
 
-    async def _request(self, url: str, kind: str, retry: bool) -> _Reply:
+    async def _request(
+        self, url: str, kind: str, retry: bool, authorize: Callable[[], None] | None
+    ) -> _Reply:
         host = urlsplit(url).hostname
         m = self.metrics
         reply = _Reply(url)
@@ -214,7 +219,17 @@ class Fetcher:
             )
         async with self._slots[host], self._global:
             deadline = asyncio.timeout(None)
-            ctx = dict(kind=kind, retry=retry, url=url, host=host, sent_at=None, deadline=deadline)
+            ctx = dict(
+                kind=kind,
+                retry=retry,
+                url=url,
+                host=host,
+                sent_at=None,
+                deadline=deadline,
+                authorize=authorize,
+            )
+            if authorize is not None:
+                authorize()
             m["request_attempts"] += 1
             try:
                 async with (
@@ -267,7 +282,9 @@ class Fetcher:
         m["failed_requests"] += reply.error is not None
         return reply
 
-    async def _robots_error(self, url: str, retry: bool) -> str | None:
+    async def _robots_error(
+        self, url: str, retry: bool, authorize: Callable[[], None] | None
+    ) -> str | None:
         parts = urlsplit(url)
         if self.options.fault_mode and parts.path.startswith("/fault/"):
             return None
@@ -276,7 +293,9 @@ class Fetcher:
             lock = self._rules_locks.setdefault(origin, asyncio.Lock())
             async with lock:
                 if origin not in self._rules:
-                    reply = await self._walk(origin + "/robots.txt", robots=True, retry=retry)
+                    reply = await self._walk(
+                        origin + "/robots.txt", robots=True, retry=retry, authorize=authorize
+                    )
                     if reply.error is None:
                         rules = reply.body.decode("utf-8-sig", errors="replace")
                     elif reply.status in (404, 410):
@@ -289,7 +308,9 @@ class Fetcher:
                     self._rules[origin] = Protego.parse(rules)
         return None if self._rules[origin].can_fetch(url, AGENT) else "robots_denied"
 
-    async def _walk(self, url: str, *, robots: bool, retry: bool) -> _Reply:
+    async def _walk(
+        self, url: str, *, robots: bool, retry: bool, authorize: Callable[[], None] | None
+    ) -> _Reply:
         seen = set()
         reply = _Reply(url)
         while True:
@@ -303,20 +324,26 @@ class Fetcher:
             elif len(seen) > self.options.max_redirects:
                 reply.error = "redirect_limit"
             elif not robots:
-                reply.error = await self._robots_error(url, retry)
+                reply.error = await self._robots_error(url, retry, authorize)
             if reply.error:
                 return reply
             kind = "robots" if robots else ("redirect" if seen else "page")
             seen.add(url)
-            reply = await self._request(url, kind, retry)
+            reply = await self._request(url, kind, retry, authorize)
             if not reply.location:
                 return reply
             try:
                 url = normalize_url(reply.location, url)
             except ValueError:
                 return _Reply(url, status=reply.status, error="invalid_redirect")
+            if (
+                self.options.same_host_redirects_only
+                and urlsplit(url).hostname != urlsplit(reply.url).hostname
+            ):
+                reply.error = "cross_host_redirect"
+                return reply
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, authorize: Callable[[], None] | None = None) -> FetchResult:
         started = perf_counter()
         result = FetchResult(url, url)
         try:
@@ -325,7 +352,7 @@ class Fetcher:
             result.error = "invalid_url"
             return result
         for i in range(self.options.retries + 1):
-            reply = await self._walk(initial, robots=False, retry=i > 0)
+            reply = await self._walk(initial, robots=False, retry=i > 0, authorize=authorize)
             result.attempts = i + 1
             if reply.error not in TEMPORARY or i >= self.options.retries:
                 break
