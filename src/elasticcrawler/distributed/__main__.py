@@ -48,6 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--high-water", type=int, default=256)
     create.add_argument("--low-water", type=int, default=128)
     create.add_argument("--local-faults", action="store_true")
+    create.add_argument(
+        "--automatic-recovery",
+        action="store_true",
+        help="enable fenced Worker recovery for this partitioned run",
+    )
     create.add_argument("--partitions", type=int, choices=(1, 64), default=64)
     create.add_argument("--virtual-nodes", type=int, default=128)
     create.add_argument("--heartbeat-ms", type=int, default=2000)
@@ -57,8 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--drain-ms", type=int, default=10000)
     for role in ["fetch-worker", "parse-worker"]:
         worker = sub.add_parser(role, parents=[common])
-        if role == "fetch-worker":
-            worker.add_argument("--node-id", default=os.environ.get("EC_NODE_ID"))
+        worker.add_argument("--node-id", default=os.environ.get("EC_NODE_ID"))
         worker.add_argument(
             "--claim-stopped-consumer",
             help="explicit operator assertion that the named old process has stopped",
@@ -116,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
                     max_url_length=args.max_url_length,
                 )
                 FetchOptions(frozenset(hosts), "127.0.0.1", **network)
+                if args.automatic_recovery and args.partitions == 1:
+                    cli.error("automatic recovery requires a partitioned run")
+                if args.automatic_recovery and args.prefetch > 4096:
+                    cli.error("automatic recovery supports a maximum Parser prefetch of 4096")
                 config = {
                     "schema_version": 1,
                     "profile": profile,
@@ -138,6 +146,9 @@ def main(argv: list[str] | None = None) -> int:
                     },
                 }
                 if args.partitions > 1:
+                    if args.automatic_recovery:
+                        config["automatic_recovery"] = True
+                        network["observe_requests"] = True
                     if (
                         not 1 <= args.virtual_nodes <= 4096
                         or not 0 < args.heartbeat_ms < args.member_ttl_ms
@@ -205,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                             "node_id": args.node_id or default_node_id(),
                             "heartbeat_ms": config["heartbeat_ms"],
                             "renew_ms": config["renew_ms"],
+                            "automatic_recovery": config.get("automatic_recovery", False),
                         }
                         if partitioned
                         else {}
@@ -230,6 +242,17 @@ def main(argv: list[str] | None = None) -> int:
                             workers=config["parser_workers"],
                             prefetch=config["prefetch"],
                             old_consumer=args.claim_stopped_consumer,
+                            **(
+                                {
+                                    "automatic_recovery": True,
+                                    "node_id": args.node_id or default_node_id(),
+                                    "heartbeat_ms": config["heartbeat_ms"],
+                                    "member_ttl_ms": config["member_ttl_ms"],
+                                    "drain_ms": config["drain_ms"],
+                                }
+                                if config.get("automatic_recovery")
+                                else {}
+                            ),
                         )
                     )
                 return 0

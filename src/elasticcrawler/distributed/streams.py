@@ -15,13 +15,17 @@ from .ring import host_partition
 
 SCRIPT = "\n".join(
     Path(__file__).with_name(name).read_text(encoding="utf-8")
-    for name in ("authority.lua", "state.lua")
+    for name in ("authority.lua", "parser_authority.lua", "state.lua")
 )
 GROUPS = {"fetcher": "fetchers", "parser": "parsers"}
 
 
 class LeaseLost(Exception):
     """This delivery no longer belongs to the publishing session."""
+
+
+class TaskStageChanged(ValueError):
+    """The stored task stage has changed since the Stream read."""
 
 
 class Streams:
@@ -36,7 +40,12 @@ class Streams:
         self._script = client.register_script(SCRIPT)
 
     def _apply(self, operation: str, *args):
-        return self._script(keys=[self.prefix], args=[operation, self.run_id, *args])
+        try:
+            return self._script(keys=[self.prefix], args=[operation, self.run_id, *args])
+        except ResponseError as exc:
+            if str(exc).startswith("STALE_PARSER"):
+                raise LeaseLost(str(exc)) from exc
+            raise
 
     def _check_policy(self) -> None:
         policy = self.client.config_get("maxmemory-policy")
@@ -56,6 +65,7 @@ class Streams:
         per_host_pages: int = 200000,
         max_url_length: int = 4096,
         partition_count: int = 1,
+        automatic_recovery: bool = False,
     ) -> None:
         if not allowed_hosts or len(allowed_hosts) > 2048:
             raise ValueError("expected 1–2048 allowed virtual hosts")
@@ -70,6 +80,7 @@ class Streams:
             per_host_pages,
             max_url_length,
             partition_count,
+            int(automatic_recovery),
             *(
                 value
                 for host in sorted(allowed_hosts)
@@ -92,7 +103,14 @@ class Streams:
     def backlog(self) -> int:
         return int(self.client.hget(self.meta, "pages_backlog"))
 
-    def admit(self, urls: Sequence[str], source_url: str = "", depth: int = 0) -> int:
+    def admit(
+        self,
+        urls: Sequence[str],
+        source_url: str = "",
+        depth: int = 0,
+        *,
+        delivery: tuple[str, str, int] | None = None,
+    ) -> int:
         """Atomically admit each bounded chunk. A replay can safely repeat earlier chunks."""
         parent = task_id(self.run_id, source_url) if source_url else ""
         added = 0
@@ -103,7 +121,14 @@ class Streams:
                 values.extend(
                     (canonical, task_id(self.run_id, canonical), urlsplit(canonical).hostname)
                 )
-            added += self._apply("admit", depth, source_url, parent, *values)
+            added += self._apply(
+                "admit_granted" if delivery else "admit",
+                depth,
+                source_url,
+                parent,
+                *(delivery or ()),
+                *values,
+            )
         return added
 
     def seal(self) -> None:
@@ -114,6 +139,8 @@ class Streams:
 
     def _stream(self, role: str) -> str:
         if role == "parser":
+            if self.client.hget(self.meta, "automatic_recovery") == b"1":
+                raise ValueError("Pages require an active Parser delivery grant")
             return self.pages
         if role != "fetcher":
             raise ValueError("invalid worker role")
@@ -130,12 +157,14 @@ class Streams:
             states = self.client.hmget(self.prefix + ":states", [task.task_id for _, task in batch])
             for (mid, task), recorded in zip(batch, states, strict=True):
                 partition = f"{task.partition}:" if task.schema_version == 2 else ""
-                if recorded != f"{stage}:{task.depth}:{partition}{mid}".encode() or (
+                if (
                     role == "fetcher"
                     and task.schema_version == 2
                     and task.frontier_stream != stream
                 ):
-                    raise ValueError("message does not match the registered task state")
+                    raise ValueError("message does not match the registered task state or stream")
+                if recorded != f"{stage}:{task.depth}:{partition}{mid}".encode():
+                    raise TaskStageChanged("message does not match the registered task state")
         return batch
 
     def _read(self, role: str, consumer: str, count: int, block_ms: int, position: str):
@@ -197,7 +226,16 @@ class Streams:
             records = [
                 (mid, dict(zip(fields[::2], fields[1::2], strict=True))) for mid, fields in rows
             ]
-            result.extend(self._decode("fetcher", records, stream.decode()))
+            try:
+                result.extend(self._decode("fetcher", records, stream.decode()))
+            except TaskStageChanged:
+                # A suspended reader may resume after the new owner has already
+                # published this entry. Diagnose corruption only under a live grant.
+                from .ownership import Ownership
+
+                partition = int(stream.rsplit(b":", 2)[1])
+                if Ownership(self).validate(partition, node, session, leases[partition]):
+                    raise
         return result
 
     def pending_owned(self, partition: int, consumer: str) -> int:
@@ -247,12 +285,20 @@ class Streams:
             )
         )
 
-    def finish(self, mid: str, page: Page, success: bool) -> bool:
+    def finish(
+        self, mid: str, page: Page, success: bool, *, delivery: tuple[str, int] | None = None
+    ) -> bool:
         if page.run_id != self.run_id:
             raise ValueError("cross-run page")
         return bool(
             self._apply(
-                "finish", page.task_id, mid, page.depth, page.partition, "S" if success else "E"
+                "finish",
+                page.task_id,
+                mid,
+                page.depth,
+                page.partition,
+                "S" if success else "E",
+                *(delivery or ()),
             )
         )
 
@@ -306,6 +352,21 @@ class Streams:
         result["next_layer"] = layers.get(result["depth"] + 1, 0)
         result["layers"] = layers
         result["streams"] = details
+        if result.get("automatic_recovery"):
+            with self.client.pipeline(transaction=False) as pipe:
+                for suffix in (
+                    "delivery_epochs",
+                    "parser_deliveries",
+                    "recovered_frontier",
+                    "recovered_pages",
+                ):
+                    pipe.hlen(f"{self.prefix}:{suffix}")
+                (
+                    result["frontier_bindings"],
+                    result["parser_bindings"],
+                    result["recovering_frontier"],
+                    result["recovering_pages"],
+                ) = pipe.execute()
         if partition_count > 1:
             partitions = {}
             for p in range(partition_count):

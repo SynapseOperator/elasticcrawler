@@ -15,6 +15,7 @@ ElasticCrawler studies HTTP discovery, reliable task delivery and recovery using
 | Single node (P1) | Bounded asyncio/aiohttp fetching, exact admission, per-host pacing, robots, lxml thread/process parsing and local JSONL results. |
 | Distributed (P2) | Independent Fetcher and Parser replicas, depth-layered consumer groups, atomic URL admission, PostgreSQL pages and edges, a transactional outbox and controlled message replay. |
 | Fetcher ownership (P3) | 64 fixed Host partitions, virtual-node ring assignment, live membership, bounded handoff and token-fenced delivery. |
+| Automatic recovery (P4) | Surviving Workers reclaim expired deliveries, replay committed SQL outboxes, and close the run after all recovered work finishes. |
 
 ```mermaid
 flowchart LR
@@ -71,6 +72,6 @@ The formal profile contains 200 hosts and 160,000 pages, each with 10–30 outgo
 
 ## Roadmap
 
-P1–P3 provide local and distributed crawling, Host partition ownership and live rebalance. P4 will add automatic fault recovery. P5–P6 cover observability and Kubernetes/KEDA. P7 runs seven quantitative experiments. P8 packages the report and demonstration. [Architecture](docs/architecture.md) · [Roadmap and E1–E7](docs/roadmap.md)
+P1–P4 provide the local baseline, distributed crawling, live partition handoffs and automatic Worker recovery. To reproduce a fault trial, run `python scripts/p4.py --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2` from the project environment. P5–P6 cover observability and Kubernetes/KEDA. P7 runs seven quantitative experiments. P8 packages the report and demonstration. [Fault recovery and measurements](docs/fault-recovery.md) · [Roadmap](docs/roadmap.md)
 
 Use the contribution guide to report a bug or propose a change. Original project code and documentation use the MIT license. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)

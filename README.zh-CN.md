@@ -15,6 +15,7 @@ ElasticCrawler 用自建 Web 靶场研究网页发现、任务交付与故障恢
 | 单节点爬虫 | asyncio/aiohttp 抓取、精确准入、分 Host 限速、robots、lxml 线程池或进程池、JSONL 记录与对账。 |
 | 分布式爬虫 | 独立的 Fetcher 与 Parser 副本、分层消费组、原子 URL 准入、PostgreSQL 页面和边、事务发件箱与受控消息重放。 |
 | 分区控制面（P3） | 64 个固定 Host 分区、虚拟节点哈希环、动态成员、限时排空与基于 fencing token 的消息交付。 |
+| 自动故障恢复（P4） | 健康节点自动认领已失效的交付，从已提交的 SQL 结果重放派生任务；全局关闭检查覆盖 PEL、交付绑定和未发布 Outbox。 |
 
 ```mermaid
 flowchart LR
@@ -71,6 +72,6 @@ python scripts/p3.py --profile configs/small.toml --fetchers 2 --parsers 2
 
 ## 路线图
 
-P1–P3 支持单节点与分布式爬取、Host 分区、租约与动态交接。P4 将引入自动故障接管。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。 [架构](docs/architecture.md) · [路线图与实验设计](docs/roadmap.md)
+P1–P4 支持单节点基线、分布式爬取、分区交接和 Worker 自动恢复。在项目 Python 环境中执行 `python scripts/p4.py --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2`，可复现一次 Parser 被强杀后的自动接管与完整对账。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。[故障恢复协议和指标](docs/fault-recovery.md) · [路线图](docs/roadmap.md)
 
 欢迎通过贡献指南报告问题或提出建议。项目原创代码与文档采用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)

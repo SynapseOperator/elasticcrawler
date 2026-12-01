@@ -42,6 +42,7 @@ class FetchOptions:
     fault_mode: bool = False
     max_url_length: int = 4096
     same_host_redirects_only: bool = False
+    observe_requests: bool = False
 
     def __post_init__(self) -> None:
         address = ip_address(self.endpoint_ip)
@@ -234,7 +235,14 @@ class Fetcher:
             try:
                 async with (
                     deadline,
-                    self.session.get(target, allow_redirects=False, trace_request_ctx=ctx) as r,
+                    self.session.get(
+                        target,
+                        allow_redirects=False,
+                        trace_request_ctx=ctx,
+                        headers={"X-SimWeb-Kind": kind, "X-SimWeb-Retry": str(int(retry))}
+                        if self.options.observe_requests
+                        else None,
+                    ) as r,
                 ):
                     reply.status = r.status
                     reply.content_type = r.headers.get("Content-Type", "")

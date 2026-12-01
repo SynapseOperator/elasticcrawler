@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — P3
+## Unreleased — P4
+
+- Recover pending Frontier and Pages deliveries automatically after session or lease loss. Parser sessions fence derived admission and final acknowledgement while committed SQL outcomes remain immutable.
+- Check recovery bindings and unpublished outbox delivery paths during global completion detection. Resume an interrupted Coordinator on the same run.
+- Add scoped Docker kill, pause and restart experiments, Redis-time recovery measurements, and optional server-side HTTP arrival counts.
+
+## P3
 
 - Route eligible Hosts into 64 fixed Frontier partitions. Version 2 records identify the source stream, delivery and authorized Fetcher session.
 - Assign partitions on a virtual-node ring and fence reads, publication and acknowledgements with server-timed leases. Support live join, draining and controlled replay by the current owner.

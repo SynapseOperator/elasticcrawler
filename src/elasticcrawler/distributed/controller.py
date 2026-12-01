@@ -26,6 +26,7 @@ def _init_streams(streams: Streams, config: dict, fingerprint: str) -> None:
         per_host_pages=config["per_host_pages"],
         max_url_length=config["max_url_length"],
         partition_count=config.get("partition_count", 1),
+        automatic_recovery=config.get("automatic_recovery", False),
     )
     if config.get("partition_count", 1) > 1:
         Ownership(streams).setup(
@@ -74,6 +75,20 @@ def cancel_run(db: Storage, streams: Streams, run: dict) -> str:
     return status
 
 
+def inspect_outbox(db: Storage, streams: Streams, cursor: str, ttl_ms: int) -> str:
+    tasks = db.stale_outbox(streams.run_id, cursor, ttl_ms)
+    for task in tasks:
+        if not streams._apply("outbox_path", task):
+            # Publication may have committed since the SQL scan. Only an intent
+            # still unpublished on re-read is inconsistent with the missing path.
+            committed = db.lookup(streams.run_id, task)
+            if committed and not committed.published:
+                streams.client.hset(streams.prefix + ":diagnostics", "orphan_outbox", task)
+                db.set_status(streams.run_id, streams.abort("error"))
+                raise RuntimeError(f"unpublished outbox {task} has no recoverable Pages delivery")
+    return tasks[-1] if len(tasks) == 32 else ""
+
+
 def wait_run(db: Storage, streams: Streams, run_id: str, directory: Path, interval: float) -> str:
     directory.mkdir(parents=True, exist_ok=True)
     run = db.get_run(run_id)
@@ -83,11 +98,20 @@ def wait_run(db: Storage, streams: Streams, run_id: str, directory: Path, interv
         raise ValueError("repeat run-create to finish initialization")
     client = streams.client
     ownership = Ownership(streams) if run["config"].get("partition_count", 1) > 1 else None
+    recovery = run["config"].get("automatic_recovery", False)
+    if recovery:
+        from .parser_recovery import ParserRecovery
+
+        parsers = ParserRecovery(streams)
+    cursor = ""
     with (directory / "progress.jsonl").open("a", encoding="utf-8", buffering=1) as log:
         report_at = 0.0
         while True:
             if ownership and streams.status() == "running":
                 ownership.coordinate()
+                if recovery and time.monotonic() >= report_at:
+                    parsers.expire()
+                    cursor = inspect_outbox(db, streams, cursor, run["config"]["member_ttl_ms"])
             # Between evidence samples Lua only needs the global counters. The
             # authoritative layer/close transition checks the streams itself.
             if ownership and time.monotonic() < report_at:
@@ -132,6 +156,24 @@ def wait_run(db: Storage, streams: Streams, run_id: str, directory: Path, interv
                     control = ownership.snapshot(include_events=False)
                     snap["generation"] = control["generation"]
                     snap["active_members"] = control["active_members"]
+                    if recovery:
+                        sessions = [
+                            json.loads(v) for v in client.hvals(streams.prefix + ":parser_sessions")
+                        ]
+                        snap["redis_time_ms"] = control["now_ms"]
+                        snap["active_parsers"] = sum(
+                            s["status"] == "ACTIVE" and s["expires_ms"] > control["now_ms"]
+                            for s in sessions
+                        )
+                        snap["outbox_pending"] = db.pending_count(run_id)
+                        snap["waiting_for"] = [
+                            role
+                            for role, count in (
+                                ("fetcher", snap["active_members"]),
+                                ("parser", snap["active_parsers"]),
+                            )
+                            if not count and snap["outstanding"] and status == "running"
+                        ]
                     # The final state export retains the full per-stream detail.
                     snap.pop("streams", None)
                     snap.pop("partitions", None)
@@ -185,6 +227,17 @@ def export_run(db: Storage, streams: Streams, run_id: str, directory: Path) -> d
     state = {"redis": snap, "postgres": sql, "workers": nodes}
     if run["config"].get("partition_count", 1) > 1:
         state["ownership"] = Ownership(streams).snapshot()
+    if run["config"].get("automatic_recovery"):
+        state["parser_sessions"] = {
+            k.decode(): json.loads(v)
+            for k, v in client.hgetall(prefix + ":parser_sessions").items()
+        }
+        state["recovery_events"] = [
+            json.loads(fields[b"event"]) for _, fields in client.xrange(prefix + ":recovery_events")
+        ]
+        state["diagnostics"] = {
+            k.decode(): v.decode() for k, v in client.hgetall(prefix + ":diagnostics").items()
+        }
     fetchers = [n for n in nodes.values() if n["role"] == "fetcher"]
     # Node totals cover only reported HTTP activity. If a process was lost its
     # final incomplete interval cannot be reconstructed from unique database rows.

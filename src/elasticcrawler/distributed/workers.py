@@ -3,22 +3,28 @@
 import asyncio
 import json
 import multiprocessing
+import signal
 import socket
+import sys
 import uuid
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from time import time
 
 import psutil
-from psycopg import DataError, IntegrityError
+from psycopg import DataError, IntegrityError, OperationalError
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from elasticcrawler.fetch import Fetcher, FetchOptions
 from elasticcrawler.parser import ParseInput, parse_page
 
 from .contracts import Page
+from .failpoint import checkpoint
+from .parser_recovery import ParserRecovery
 from .storage import Storage
-from .streams import Streams
+from .streams import LeaseLost, Streams
 
 
 @dataclass
@@ -142,9 +148,19 @@ async def fetch_worker(
 
 
 async def process_page(
-    streams: Streams, storage: Storage, mid: str, page: Page, consumer: str, pool: Executor
+    streams: Streams,
+    storage: Storage,
+    mid: str,
+    page: Page,
+    consumer: str,
+    pool: Executor,
+    *,
+    epoch: int | None = None,
+    armed: str = "",
 ) -> bool:
     """Resume from the committed SQL decision, including after uncertain COMMIT."""
+    if armed == "received":
+        await checkpoint(streams, armed, consumer, page.task_id, mid)
     committed = await asyncio.to_thread(storage.lookup, page.run_id, page.task_id)
     if committed is None:
         parsed = None
@@ -153,13 +169,116 @@ async def process_page(
                 page.requested_url, page.effective_url, page.status, page.content_type, page.body
             )
             parsed = await asyncio.get_running_loop().run_in_executor(pool, parse_page, data)
+        if armed == "before_sql":
+            await checkpoint(streams, armed, consumer, page.task_id, mid)
         committed = await asyncio.to_thread(storage.persist, page, parsed, consumer)
+        if armed == "after_sql":
+            await checkpoint(streams, armed, consumer, page.task_id, mid)
     if not committed.published:
+        grant = {"delivery": (mid, consumer, epoch)} if epoch is not None else {}
+        links = committed.links
+        if armed == "partial_admit" and len(links) >= 2:
+            await asyncio.to_thread(
+                streams.admit, links[:1], committed.canonical_url, committed.depth + 1, **grant
+            )
+            await checkpoint(streams, armed, consumer, page.task_id, mid)
+            links = links[1:]
         await asyncio.to_thread(
-            streams.admit, committed.links, committed.canonical_url, committed.depth + 1
+            streams.admit, links, committed.canonical_url, committed.depth + 1, **grant
         )
+        if armed == "after_admit":
+            await checkpoint(streams, armed, consumer, page.task_id, mid)
         await asyncio.to_thread(storage.mark_published, page.run_id, page.task_id)
-    return await asyncio.to_thread(streams.finish, mid, page, not committed.failed)
+        if armed == "after_mark":
+            await checkpoint(streams, armed, consumer, page.task_id, mid)
+    kwargs = {"delivery": (consumer, epoch)} if epoch is not None else {}
+    result = await asyncio.to_thread(streams.finish, mid, page, not committed.failed, **kwargs)
+    if armed == "after_finish":
+        await checkpoint(streams, armed, consumer, page.task_id, mid)
+    return result
+
+
+async def _session_parser(
+    node: Worker,
+    db: Storage,
+    pool: Executor,
+    name: str,
+    prefetch: int,
+    heartbeat_ms: int,
+    member_ttl_ms: int,
+    drain_ms: int,
+    stop: asyncio.Event | None,
+) -> None:
+    streams, session = node.streams, node.consumer
+    auth = ParserRecovery(streams)
+    if not auth.register(name, session, member_ttl_ms):
+        raise RuntimeError("Parser node name already registered or run closed")
+    loop = asyncio.get_running_loop()
+    signal_handler = (
+        stop is None and hasattr(signal, "SIGTERM") and not sys.platform.startswith("win")
+    )
+    stop = stop if stop is not None else asyncio.Event()
+    if signal_handler:
+        loop.add_signal_handler(signal.SIGTERM, stop.set)
+    transient = (RedisConnectionError, RedisTimeoutError, OperationalError)
+    node.metrics.update(node_id=name, session_id=session, interrupted_deliveries=0)
+
+    async def consume():
+        while not stop.is_set():
+            try:
+                batch, replayed = auth.read(name, session, prefetch)
+            except LeaseLost:
+                return
+            except (RedisConnectionError, RedisTimeoutError):
+                # This read may have created a PEL entry. Our next scan includes
+                # unaccounted deliveries of this session as well as expired peers.
+                await asyncio.sleep(0.05)
+                continue
+            if not batch:
+                await asyncio.sleep(0.04)
+                continue
+            node.metrics["replays"] += replayed
+            node.metrics["deliveries"] += len(batch)
+            node.metrics["peak_batch"] = max(node.metrics["peak_batch"], len(batch))
+            node.metrics["peak_batch_body_bytes"] = max(
+                node.metrics["peak_batch_body_bytes"], sum(len(page.body) for _, page, _ in batch)
+            )
+            armed = (streams.client.get(streams.prefix + ":fault:arm") or b"").decode()
+            outcomes = await asyncio.gather(
+                *(
+                    process_page(streams, db, mid, page, session, pool, epoch=epoch, armed=armed)
+                    for mid, page, epoch in batch
+                ),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, (LeaseLost, *transient)):
+                    node.metrics["interrupted_deliveries"] += 1
+                elif isinstance(outcome, BaseException):
+                    raise outcome
+                else:
+                    node.metrics["completed"] += outcome
+            node.record("running")
+
+    data = asyncio.create_task(consume())
+    try:
+        while not data.done():
+            if not auth.heartbeat(name, session):
+                break
+            if stop.is_set():
+                auth.drain(name, session, drain_ms)
+            await asyncio.wait({data}, timeout=min(heartbeat_ms, drain_ms) / 1000)
+    finally:
+        if signal_handler:
+            loop.remove_signal_handler(signal.SIGTERM)
+        if not data.done():
+            data.cancel()
+        try:
+            await data
+        except asyncio.CancelledError:
+            pass
+        finally:
+            auth.leave(name, session)
 
 
 async def parse_worker(
@@ -171,6 +290,12 @@ async def parse_worker(
     workers: int = 4,
     prefetch: int = 8,
     old_consumer: str | None = None,
+    automatic_recovery: bool = False,
+    node_id: str | None = None,
+    heartbeat_ms: int = 2000,
+    member_ttl_ms: int = 10000,
+    drain_ms: int = 10000,
+    stop: asyncio.Event | None = None,
 ) -> None:
     if mode not in {"thread", "process"} or min(workers, prefetch) < 1:
         raise ValueError("expected thread/process mode and positive worker/prefetch bounds")
@@ -185,7 +310,19 @@ async def parse_worker(
             else ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
         )
         with pool:
-            while streams.status() == "running":
+            if automatic_recovery:
+                await _session_parser(
+                    node,
+                    storage,
+                    pool,
+                    node_id or socket.gethostname(),
+                    prefetch,
+                    heartbeat_ms,
+                    member_ttl_ms,
+                    drain_ms,
+                    stop,
+                )
+            while not automatic_recovery and streams.status() == "running":
                 batch, old_consumer = await node.read(prefetch, old_consumer)
                 if not batch:
                     continue

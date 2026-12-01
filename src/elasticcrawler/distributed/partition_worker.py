@@ -6,9 +6,13 @@ import socket
 from dataclasses import replace
 from os import name as os_name
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 from elasticcrawler.fetch import Fetcher, FetchOptions, FetchResult
 
 from .contracts import Frontier, Page
+from .frontier_recovery import FrontierRecovery
 from .ownership import Ownership
 from .streams import LeaseLost, Streams
 from .workers import Worker
@@ -36,6 +40,7 @@ async def partition_worker(
     low_water: int = 128,
     old_consumer: str | None = None,
     stop: asyncio.Event | None = None,
+    automatic_recovery: bool = False,
 ) -> None:
     if min(heartbeat_ms, renew_ms) < 1 or not 0 <= low_water < high_water:
         raise ValueError("invalid heartbeat, renewal interval or backlog water marks")
@@ -43,6 +48,9 @@ async def partition_worker(
     ownership = Ownership(streams)
     node = Worker(streams, "fetcher")
     session = node.consumer
+    recovery = FrontierRecovery(streams, node_id, session) if automatic_recovery else None
+    if recovery:
+        from .failpoint import checkpoint
     if not ownership.register(node_id, session):
         raise RuntimeError(f"cannot register member {node_id} with a new session")
     loop = asyncio.get_running_loop()
@@ -60,6 +68,7 @@ async def partition_worker(
         partition_tasks={},
         recovery_pending={},
         interrupted_deliveries=0,
+        uncertain_replies=0,
         initial_page_gets=0,
     )
     print(f"fetcher node={node_id} session={session} run={streams.run_id}", flush=True)
@@ -81,13 +90,19 @@ async def partition_worker(
     cursor = generation = -1
     next_heartbeat = next_sync = next_plan = next_sample = 0.0
     draining = paused = False
+    armed = None
 
-    async def fetch(task: Frontier, token: int) -> FetchResult:
+    async def fetch(mid: str, task: Frontier, token: int) -> FetchResult:
         def authorize() -> None:
             if not ownership.validate(task.partition, node_id, session, token):
                 raise LeaseLost(f"HTTP authority expired for partition {task.partition}")
 
-        return await fetcher.fetch(task.canonical_url, authorize=authorize)
+        if armed == b"fetch_received":
+            await checkpoint(streams, "fetch_received", session, task.task_id, mid)
+        result = await fetcher.fetch(task.canonical_url, authorize=authorize)
+        if armed == b"fetch_fetched":
+            await checkpoint(streams, "fetch_fetched", session, task.task_id, mid)
+        return result
 
     record("running")
     try:
@@ -104,6 +119,8 @@ async def partition_worker(
                             break
                         next_heartbeat = now + heartbeat_ms / 1000
                     if now >= next_plan:
+                        if recovery:
+                            armed = streams.client.get(streams.prefix + ":fault:arm")
                         version = ownership.generation()
                         if version != generation:
                             next_sync = 0
@@ -132,8 +149,14 @@ async def partition_worker(
                                 counts = node.metrics["partition_tasks"]
                                 counts[task.partition] = counts.get(task.partition, 0) + 1
                         except (asyncio.CancelledError, LeaseLost):
-                            # Keep the entry pending. Recovery requires the stopped session's ID.
+                            # A lost grant cannot acknowledge the original delivery.
                             node.metrics["interrupted_deliveries"] += 1
+                        except (RedisConnectionError, RedisTimeoutError):
+                            if not recovery:
+                                raise
+                            # Publication may already have committed. Only a surviving
+                            # Frontier PEL entry is eligible for a new HTTP attempt.
+                            node.metrics["uncertain_replies"] += 1
                     node.metrics["peak_batch_body_bytes"] = max(
                         node.metrics["peak_batch_body_bytes"], ready_bytes
                     )
@@ -152,8 +175,12 @@ async def partition_worker(
                         if not paused and backlog >= high_water:
                             node.metrics["backpressure_pauses"] += 1
                             paused = True
+                            if recovery:
+                                recovery.watermark("backpressure_pause", backlog, len(pending))
                         if paused and backlog <= low_water:
                             paused = False
+                            if recovery:
+                                recovery.watermark("backpressure_resume", backlog, len(pending))
                         if not paused:
                             # Resume after the last served partition, even when most streams are empty.
                             parts = sorted(desired & tokens.keys(), key=lambda p: (p <= cursor, p))
@@ -164,11 +191,23 @@ async def partition_worker(
                                     node_id, session, eligible, capacity, old_consumer=old_consumer
                                 )
                                 node.metrics["replays"] += len(records)
-                            if not records and eligible:
+                            if not records and eligible and recovery:
+                                local = {
+                                    f"{task.depth}:{task.partition}:{mid}"
+                                    for mid, task, _ in pending.values()
+                                }
+                                try:
+                                    records, replays = recovery.read(eligible, capacity, local)
+                                    node.metrics["replays"] += replays
+                                except (RedisConnectionError, RedisTimeoutError):
+                                    # A lost read/claim reply leaves no local future. A later
+                                    # scan will rediscover its PEL entry, even in this session.
+                                    node.metrics["uncertain_replies"] += 1
+                            elif not records and eligible:
                                 records = streams.read_owned(node_id, session, eligible, capacity)
                             for mid, task in records:
                                 token = eligible[task.partition]
-                                pending[asyncio.create_task(fetch(task, token))] = (
+                                pending[asyncio.create_task(fetch(mid, task, token))] = (
                                     mid,
                                     task,
                                     token,

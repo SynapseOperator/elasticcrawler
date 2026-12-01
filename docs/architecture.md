@@ -35,11 +35,14 @@ A v2 run fixes the Host routing map and the number of partitions. Its coordinato
 
 Resolve relative references against the HTTP response's effective URL, subject to the first valid HTML base href. Remove fragments, lowercase the scheme and hostname, canonicalize international hostnames, remove default ports, normalize dot segments and use `/` for an empty HTTP path. Accept HTTP(S) within the experiment's allowlist. Preserve path case, significant trailing slash, repeated query keys, query order and reserved percent escapes. The page key uses the canonical requested URL. Edges retain their source even when another source has already discovered the destination. The body measurement counts entity bytes, excluding headers and chunk framing. SimWeb serves identity encoding. [URL and HTTP policy](crawler.md#network-policy-and-limits)
 
-## Target architecture for P4–P6
+## Worker recovery in P4
+
+Surviving Fetchers scan pending entries under their current partition leases. Parsers have independent timed sessions and per-delivery grants. Both reuse the existing streams, immutable SQL outcomes and BFS layer barrier. The Coordinator inspects SQL outbox recovery paths and both types of delivery bindings. [Failure model and replay protocol](fault-recovery.md)
+
+## Target architecture for P5–P6
 
 | Phase | Change to the running system | Correctness obligation |
 | --- | --- | --- |
-| P4 | Detect stopped owners, reclaim deliveries and coordinate backpressure and termination across membership changes. | Test an expired owner resuming after handoff, outstanding PEL entries and SQL work surviving restart. Close admission and include all derived work before declaring completion. |
 | P5 | Expose run-scoped metrics to Prometheus and Grafana. | Separate stream history, lag, pending work, outbox backlog, HTTP sends and logical task completion. |
 | P6 | Deploy workloads to Kubernetes and scale Parser replicas with KEDA. | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |
 

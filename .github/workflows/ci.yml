@@ -58,6 +58,10 @@ jobs:
         run: .venv/bin/python scripts/p3.py --run-id ci-partitions --parser-mode process
       - name: Resize a running partitioned crawler and score its SQL export
         run: .venv/bin/python scripts/p3.py --run-id ci-resize --profile configs/rebalance.toml --fetchers 2 --scale-to 3 --scale-after 10
+      - name: Kill a Fetcher and a Parser in separate live runs and reconcile each SQL export
+        run: |
+          .venv/bin/python scripts/p4.py --project elasticcrawler-p4-ci --scenario fetcher-kill --profile configs/small.toml --fetchers 2 --parsers 2 --run-id ci-fetch-recovery --timeout 180
+          .venv/bin/python scripts/p4.py --project elasticcrawler-p4-ci --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2 --run-id ci-parse-recovery --timeout 180
       - name: Show service logs on failure
         if: failure()
         run: make logs
