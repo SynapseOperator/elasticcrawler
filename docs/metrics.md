@@ -87,10 +87,10 @@ These are **gauges from live or draining processes**, sampled through Redis. Eac
 | `simweb_unique_page_urls` | Gauge, unique targets | — | Distinct requested page targets in the current SimWeb process. |
 | `simweb_duplicate_page_requests_total` | Counter, requests | — | Server-side page arrivals minus unique page targets. |
 
-SimWeb HTTP observation is optional. It must identify the selected run. Its counters restart with the fixture process; client attempts that never reach SimWeb are outside this measurement. PostgreSQL and Redis remain the authoritative sources for results and logical work, respectively.
+SimWeb HTTP observation is optional. It must identify the selected run. Its counters restart with the fixture process and count arrivals at that process. PostgreSQL and Redis remain the authoritative sources for results and logical work, respectively.
 
 ### Retention and cardinality
 
-Prometheus keeps seven days of TSDB data with a one-gigabyte size bound in a project-local volume. One Observer exposes one selected run at a time. Switching to another run replaces the currently exposed business series; the bounded TSDB retains old samples until expiry. Fixed partition numbers, finite stages, statuses, sources, event types and 16 ranks per role bound cardinality for each run. Full URLs, node names, task IDs, stream IDs, sessions and fencing tokens stay off metric labels. Historical SQL results can outlive Prometheus retention.
+Prometheus keeps seven days of TSDB data with a one-gigabyte size bound in a project-local volume. One Observer exposes one selected run at a time. Switching runs changes the business series in the current exposition. Prometheus retains earlier samples until expiry. Fixed partition numbers, finite stages, statuses, sources, event types and 16 ranks per role bound cardinality for each run. Detailed task, node and session identities are available through the API and original experiment records. Historical SQL results can outlive Prometheus retention.
 
 The exporter uses the official Python custom-collector interface. Config and rule tests use the same Prometheus executable and rules as the running service. [Collector interface](https://prometheus.github.io/client_python/collector/custom/) · [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) · [Rule test format](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/) · [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/)

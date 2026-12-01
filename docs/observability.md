@@ -40,9 +40,23 @@ Use `kind`, `worker`, `partition`, `from_ms`, `to_ms`, `limit` and `cursor` on t
 
 Sources publish independent timestamps, durations and health states. The API keeps the last successful sample on a transient source error and labels it stale. Unavailable fields stay unknown. Redis collection batches queue and ownership queries and advances a separate cursor through each event stream. PostgreSQL sampling uses read-only transactions, indexed pending-outbox reads, and cached terminal counts. Browsing and scraping the active run share these results. The completed-run scorer is the only source of measured corpus coverage.
 
-The setup command provisions a separate SQL reader and a scoped Redis reader. The Observer mounts only the results directory read-only and exposes fixed query routes. The controls that create, resize or stop workers remain in the local CLI. The deployment assumes a trusted, project-local Docker network. Redis and PostgreSQL remain single storage failure domains.
+The setup command provisions a separate SQL reader and a scoped Redis reader. The Observer mounts the results directory read-only and exposes fixed query routes. The controls that create, resize or stop workers remain in the local CLI. The deployment assumes a trusted, project-local Docker network. The existing business services use Redis's default user within that network. Redis and PostgreSQL remain single storage failure domains.
 
-The optional internal SimWeb port serves only aggregate arrivals at `/observations`; Compose does not publish this port to the host. The original `/__observations` route requires a loopback peer in the SimWeb container and a matching Host. The P4 runner reads it from inside that container. The receiver counts GETs that reached a virtual site, including a repeated GET after an interrupted worker. Request attempts that never reach the server have no receiver observation.
+The Redis observer ACL belongs to the running Redis process. After replacing or restarting Redis, rerun `observe-up` for the selected run to restore its reader credentials. Prometheus and Grafana keep their own data volumes when the monitoring services stop.
+
+The optional internal SimWeb port serves aggregate arrivals at `/observations` on the project network. The original `/__observations` route requires a loopback peer in the SimWeb container and a matching Host. The P4 runner reads it from inside that container. The receiver counts GETs that reached a virtual site, including a repeated GET after an interrupted worker.
+
+## Measured monitoring cost
+
+Three paired Docker Desktop trials used the 2,400-page medium corpus, two Fetchers, two Parsers and 30 requests/s per Host. Redis and SimWeb sampling used a two-second interval, SQL five seconds and Prometheus three seconds. All six SQL exports matched their independent oracle.
+
+| Pair | Monitoring off (s) | Monitoring on (s) | Change in crawl time |
+| --- | ---: | ---: | ---: |
+| 1 | 18.181 | 18.269 | +0.48% |
+| 2 | 17.975 | 17.924 | −0.28% |
+| 3 | 18.456 | 18.270 | −1.01% |
+
+The order within the pairs was off/on, on/off and off/on. The three observed peaks were 508, 507 and 508 run-labelled series. These short runs measure the combined effect of collection and host scheduling at this scale. Repeat the trials in the deployment of interest before setting a monitoring budget. [Trial commands and local evidence files](demo.md)
 
 ## Parser scaling signal
 

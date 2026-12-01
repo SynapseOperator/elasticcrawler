@@ -44,6 +44,11 @@ def main():
     cli.add_argument("--after", type=int, default=0, help="minimum successful pages before arming")
     cli.add_argument("--target", help="explicit session ID, node ID or container hostname")
     cli.add_argument(
+        "--observe-watermark",
+        action="store_true",
+        help="hold the real Parser pause for multiple scrapes after reaching high water",
+    )
+    cli.add_argument(
         "--gate-consecutive",
         action="store_true",
         help="synchronize both kills with actual unacknowledged deliveries",
@@ -63,6 +68,8 @@ def main():
         cli.error("use a run slug and a dedicated elasticcrawler-p4-* Compose project")
     if min(args.fetchers, args.parsers) < 2 or args.after < 0 or args.timeout < 1:
         cli.error("at least two replicas of both roles and a positive timeout are required")
+    if args.observe_watermark and args.scenario != "backpressure":
+        cli.error("--observe-watermark requires the backpressure scenario")
     profile = args.profile.resolve().relative_to(Path("configs").resolve())
     profile = (Path("configs") / profile).as_posix()
     if args.scenario == "formal" and profile != "configs/formal.toml":
@@ -153,6 +160,7 @@ def main():
         str(high),
         "--low-water",
         str(low),
+        *(["--member-ttl-ms", "30000"] if args.observe_watermark else []),
     )
     prefix = f"ec:{{{run}}}"
 
@@ -423,9 +431,12 @@ def main():
                 elif phase == 1:
                     # Leave time for every live Fetcher to observe the high watermark.
                     if not resume_after and state["pages_backlog"] >= high:
-                        resume_after = at + 700
+                        resume_after = at + (9000 if args.observe_watermark else 700)
                     # Always restore healthy sessions before their membership TTL.
-                    if (resume_after and at >= resume_after) or at - faults[0]["at_ms"] >= 4500:
+                    pause_limit = 18000 if args.observe_watermark else 4500
+                    if (resume_after and at >= resume_after) or at - faults[0][
+                        "at_ms"
+                    ] >= pause_limit:
                         for cid in sorted(paused):
                             signal(cid, "parser", "unpause")
                         paused.clear()

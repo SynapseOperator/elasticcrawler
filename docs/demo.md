@@ -14,6 +14,8 @@ Open the [run console](http://127.0.0.1:18081), [Prometheus targets](http://127.
 
 The resize scenario adds a Fetcher after measured progress, then removes a replica later in the same run. Open the partition map before and after each event. The faults scenario freezes a real pending delivery, terminates its owner, and waits for surviving workers to recover it. The isolation scenario stops the monitoring services during that process and starts them again against their existing volumes. In the backpressure scenario the P4 runner pauses Parsers, checks the high-water stop and low-water resumption, and scores all records. The demo profile uses the medium corpus with 180 ms of fixed server delay.
 
+For the backpressure display the runner holds Parsers for nine seconds after observing the high watermark and uses a 30-second member TTL for that trial. This gives several three-second Prometheus scrapes time to record the actual backlog. Shorter peaks can fall between scrapes. The Redis events retain the backlog at each pause and resumption.
+
 For a monitoring comparison, run the same profile, worker counts and rate with and without `--without-monitoring`. That option stops only the monitoring services. The independent HTTP arrival counter and business-side recording stay enabled in both conditions. Resource samples with a nonzero Docker stats exit identify partial observations during replica removal.
 
 ```sh

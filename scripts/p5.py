@@ -222,8 +222,9 @@ def main() -> None:
             "--after",
             "12",
         ]
-        if args.scenario != "backpressure":
-            command.append("--gate-consecutive")
+        command.append(
+            "--observe-watermark" if args.scenario == "backpressure" else "--gate-consecutive"
+        )
     else:
         command += ["--automatic-recovery", "--rate", str(args.rate)]
     if args.truth:

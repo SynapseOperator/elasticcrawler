@@ -20,6 +20,11 @@ const time = (v) =>
 const val = (v, suffix = "") => (v == null ? "—" : `${num(v)}${suffix}`);
 const state = {
   runs: [],
+  runOffset: 0,
+  runPageSize: 5,
+  nextRunOffset: null,
+  requestVersion: 0,
+  eventRequestVersion: 0,
   runId: null,
   data: null,
   page: "overview",
@@ -87,7 +92,9 @@ function table(headers, rows, empty = "No data available") {
     : `<div class="empty">${empty}</div>`;
 }
 function runSelect() {
-  return `<select id="run-select" aria-label="Select run">${state.runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === state.runId ? "selected" : ""}>${esc(r.run_id)} · ${esc(r.status)}</option>`).join("")}</select>`;
+  const selected = state.runs.find(r => r.run_id === state.runId);
+  const extra = state.runId && !selected ? `<option value="${esc(state.runId)}" selected>${esc(state.runId)} · ${esc(state.data?.run?.status)}</option>` : "";
+  return `<select id="run-select" aria-label="Select run">${extra}${state.runs.map((r) => `<option value="${esc(r.run_id)}" ${r.run_id === state.runId ? "selected" : ""}>${esc(r.run_id)} · ${esc(r.status)}</option>`).join("")}</select>`;
 }
 function overview(d) {
   const s = d.summary || {},
@@ -304,7 +311,9 @@ function runs(d) {
       badge(r.status),
       time(r.started_at),
     ]),
-  )}</section>
+  )}<div class="pagination"><span>Runs ${state.runOffset + 1}–${state.runOffset + state.runs.length}</span>
+      <button class="button" id="prev-runs" ${state.runOffset ? "" : "disabled"}>← Previous</button>
+      <button class="button" id="next-runs" ${state.nextRunOffset == null ? "disabled" : ""}>Next →</button></div></section>
       <section class="card">
       <div class="card-head">
       <div>
@@ -359,16 +368,25 @@ function render() {
   if (state.page === "recovery" && !state.events && state.runId) loadEvents();
 }
 function bind() {
-  document.querySelectorAll("#run-select,[data-run]").forEach((el) =>
-    el.addEventListener(el.tagName === "SELECT" ? "change" : "click", (e) => {
+  document.querySelectorAll("#run-select,[data-run]").forEach((el) => {
+    const selectRun = (e) => {
       if (el.dataset.run) e.preventDefault();
       state.runId = el.value || el.dataset.run;
+      state.data = null;
+      state.updated = null;
       state.events = null;
       state.eventCursor = null;
       state.eventHistory = [];
+      state.eventRequestVersion++;
+      render();
       refresh();
-    }),
-  );
+    };
+    if (el.tagName === "SELECT") el.onchange = selectRun;
+    else el.onclick = selectRun;
+  });
+  const nextRuns = $("#next-runs"), prevRuns = $("#prev-runs");
+  if (nextRuns) nextRuns.onclick = () => { state.runOffset = state.nextRunOffset; refresh(); };
+  if (prevRuns) prevRuns.onclick = () => { state.runOffset = Math.max(0, state.runOffset - state.runPageSize); refresh(); };
   document.querySelectorAll("[data-partition]").forEach(
     (el) =>
       (el.onclick = () => {
@@ -417,6 +435,8 @@ async function get(url) {
   return r.json();
 }
 async function loadEvents() {
+  const version = ++state.eventRequestVersion;
+  const runId = state.runId;
   try {
     const p = new URLSearchParams(state.eventFilters);
     for (const k of ["from", "to"]) {
@@ -426,30 +446,34 @@ async function loadEvents() {
     for (const [k, v] of [...p]) if (!v) p.delete(k);
     p.set("limit", "50");
     if (state.eventCursor) p.set("cursor", state.eventCursor);
-    state.events = await get(
-      `/api/runs/${encodeURIComponent(state.runId)}/events?${p}`,
+    const events = await get(
+      `/api/runs/${encodeURIComponent(runId)}/events?${p}`,
     );
+    if (version !== state.eventRequestVersion || runId !== state.runId) return;
+    state.events = events;
     if ($("#event-table")) {
       $("#event-table").innerHTML = eventTable();
       bind();
     }
   } catch (e) {
+    if (version !== state.eventRequestVersion || runId !== state.runId) return;
     $("#error").hidden = false;
     $("#error").textContent = `Events unavailable: ${e.message}`;
   }
 }
 async function refresh() {
+  const version = ++state.requestVersion;
   try {
-    const runs = await get("/api/runs");
+    const runs = await get(`/api/runs?offset=${state.runOffset}&limit=${state.runPageSize}`);
+    if (version !== state.requestVersion) return;
     state.runs = runs.items || [];
-    state.grafanaUrl = /^https?:\/\//i.test(runs.grafana_url || "")
-      ? runs.grafana_url
-      : null;
-    if (!state.runId || !state.runs.some((r) => r.run_id === state.runId))
-      state.runId = runs.active_run_id || state.runs[0]?.run_id || null;
-    state.data = state.runId
-      ? await get(`/api/runs/${encodeURIComponent(state.runId)}`)
-      : null;
+    state.nextRunOffset = runs.next_offset;
+    state.grafanaUrl = /^https?:\/\//i.test(runs.grafana_url || "") ? runs.grafana_url : null;
+    if (!state.runId) state.runId = runs.active_run_id || state.runs[0]?.run_id || null;
+    const runId = state.runId;
+    const data = runId ? await get(`/api/runs/${encodeURIComponent(runId)}`) : null;
+    if (version !== state.requestVersion || runId !== state.runId) return;
+    state.data = data;
     state.updated = Date.now();
     $("#error").hidden = true;
     if (!document.activeElement?.closest("#event-filter")) {
@@ -457,9 +481,9 @@ async function refresh() {
       if (state.page === "recovery" && state.events) loadEvents();
     }
   } catch (e) {
+    if (version !== state.requestVersion) return;
     $("#error").hidden = false;
-    $("#error").textContent =
-      `Observer unavailable: ${e.message}. Showing the last successful sample when available.`;
+    $("#error").textContent = `Observer unavailable: ${e.message}. Showing the last successful sample when available.`;
   }
   freshness();
 }
