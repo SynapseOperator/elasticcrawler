@@ -1,5 +1,8 @@
 -- Sessions are single-use. Keep exited records to reject late registration and renewals.
 local prefix=KEYS[1]..':'
+if redis.call('HGET',prefix..'meta','automatic_recovery')~='1' then
+    return redis.error_reply('automatic recovery is disabled for this run')
+end
 local op,node,session=ARGV[1],ARGV[2],ARGV[3]
 local sessions,nodes=prefix..'parser_sessions',prefix..'parser_nodes'
 local pages,bindings=prefix..'pages',prefix..'parser_deliveries'

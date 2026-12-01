@@ -99,7 +99,10 @@ async def partition_worker(
 
         if armed == b"fetch_received":
             await checkpoint(streams, "fetch_received", session, task.task_id, mid)
-        return await fetcher.fetch(task.canonical_url, authorize=authorize)
+        result = await fetcher.fetch(task.canonical_url, authorize=authorize)
+        if armed == b"fetch_fetched":
+            await checkpoint(streams, "fetch_fetched", session, task.task_id, mid)
+        return result
 
     record("running")
     try:
@@ -141,10 +144,6 @@ async def partition_worker(
                             if not result.error:
                                 effective.append(result.effective_url)
                             page = Page.from_fetch(task, result, session)
-                            if armed == b"fetch_fetched":
-                                await checkpoint(
-                                    streams, "fetch_fetched", session, task.task_id, mid
-                                )
                             if streams.publish_owned(mid, page, node_id, session, original_token):
                                 node.metrics["completed"] += 1
                                 counts = node.metrics["partition_tasks"]
