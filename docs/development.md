@@ -1,5 +1,7 @@
 # Development
 
+The optional `observability` profile includes the read-only console, Prometheus and Grafana. Use `python scripts/p5.py --profile configs/small.toml` in the project environment to run the complete monitored small fixture. For an existing run set `EC_RUN_ID` and select its Compose project before running `make observe-up` and `make observe-smoke`. `make observe-down` stops the three monitoring services and retains their volumes. The equivalent Windows entries are `python scripts/dev.py observe-up`, `observe-smoke` and `observe-down`. [Observation guide](observability.md) · [Demo scenarios](demo.md)
+
 Use CPython 3.12, Docker with the Compose plugin, and GNU Make on Linux or WSL. Start Docker Desktop first on Windows. Windows PowerShell also supports the Python entry point below. Commands assume the repository root.
 
 ```sh

@@ -39,11 +39,14 @@ Resolve relative references against the HTTP response's effective URL, subject t
 
 Surviving Fetchers scan pending entries under their current partition leases. Parsers have independent timed sessions and per-delivery grants. Both reuse the existing streams, immutable SQL outcomes and BFS layer barrier. The Coordinator inspects SQL outbox recovery paths and both types of delivery bindings. [Failure model and replay protocol](fault-recovery.md)
 
-## Target architecture for P5–P6
+## Run observation in P5
+
+The Observer samples Redis, PostgreSQL and the optional SimWeb counter listener independently. Its web console, query API and Prometheus exporter share bounded snapshots. The crawler can keep admitting, recovering and committing work when the entire monitoring profile stops. Grafana reads Prometheus history. A completed run's coverage comes from the independent comparison of its SQL export and corpus. [Observation architecture and API](observability.md)
+
+## Target architecture for P6
 
 | Phase | Change to the running system | Correctness obligation |
 | --- | --- | --- |
-| P5 | Expose run-scoped metrics to Prometheus and Grafana. | Separate stream history, lag, pending work, outbox backlog, HTTP sends and logical task completion. |
 | P6 | Deploy workloads to Kubernetes and scale Parser replicas with KEDA. | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |
 
 The P2 storage instances each form a single failure domain. P2 recovery covers immutable SQL commits and operator-controlled replay while shared state remains available. Storage failover, coordinated failback and global exactly-once execution require separate designs and evidence. E7 will compare Bloom filtering with the exact-membership baseline. [Roadmap and experiments](roadmap.md)
