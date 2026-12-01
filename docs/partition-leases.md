@@ -85,7 +85,7 @@ An assignment makes a node eligible to acquire. The actual unexpired lease autho
 
 Fetchers share one HTTP concurrency budget across their partitions and retain P1 robots and pacing rules. The partitioned mode follows same-host redirects. It reports `cross_host_redirect` before sending a request to a different in-scope host. Authorization is checked at request boundaries, including retries. An HTTP request already on the wire can still reach the server. A handoff can overlap a previous request and resets the new process's local rate budget. Redis fences durable state transitions. Physical request counts remain independently observable.
 
-SIGTERM moves the Fetcher to draining, stops new claims and lets it publish the results already in flight within its authority. A session that stops heartbeating eventually expires. Unacknowledged entries continue to belong to their old Redis consumer until an operator confirms that process has stopped and starts an authorized Fetcher with `--claim-stopped-consumer <session>`. An unresolved PEL can keep a run open. Automatic takeover, Parser recovery and Outbox recovery scans are P4 work. Single Redis and single PostgreSQL instances remain separate failure domains.
+SIGTERM moves the Fetcher to draining, stops new claims and lets it publish in-flight results within its authority. A session that stops heartbeating eventually expires. In the P3 baseline, an operator can confirm the process has stopped and start an authorized Fetcher with `--claim-stopped-consumer <session>`. Runs created with automatic recovery enable bounded, authorized discovery of obsolete deliveries. Single Redis and single PostgreSQL instances remain separate failure domains. [Automatic recovery](fault-recovery.md)
 
 ## BFS and observations
 

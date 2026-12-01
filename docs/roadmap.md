@@ -6,7 +6,7 @@
 | P1 | Delivered single-node asyncio fetcher with bounded I/O, thread-pool parser and optional process pool | Crawl a small SimWeb run through links and compare records, bytes and edges with the oracle |
 | P2 | Independent Redis Streams consumers, atomic URL admission, PostgreSQL results and transactional outbox | Multi-replica real HTTP discovery, A–H replay tests and independent comparison of the SQL export with the complete formal corpus |
 | P3 | 64 Host partitions, consistent hashing, live membership and fenced leases | Live join and drain, expired-owner refusal, complete SQL export comparison, measured migration versus modulo |
-| P4 | Automatic pending-task recovery, backpressure and termination across failures | Crash and pause/resume runs finish with exact coverage and durable derived work |
+| P4 | Automatic Frontier and Pages recovery, Parser sessions, outbox inspection and fault-aware closure | Real Worker kills, pause/resume, Coordinator restart and complete reconciliation. [Operator guide and evidence](fault-recovery.md) |
 | P5 | Run control, metrics and dashboards | A run can be inspected from seed admission through completion |
 | P6 | Kubernetes workloads and KEDA | Scale-out and graceful scale-in with pending work |
 | P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
