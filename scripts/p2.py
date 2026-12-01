@@ -16,6 +16,25 @@ from elasticcrawler.simweb.audit import export_truth
 from elasticcrawler.simweb.model import Config
 
 
+def wait_workers(environment: dict[str, str], fetchers: int, parsers: int) -> None:
+    # A small run can finish before the controller's process returns. Include
+    # stopped workers and check the exit code printed by Docker for each ID.
+    ids = []
+    for service, expected in (("fetcher", fetchers), ("parser", parsers)):
+        replicas = subprocess.check_output(
+            ["docker", "compose", "ps", "--all", "--quiet", service], env=environment, text=True
+        ).splitlines()
+        if len(replicas) != expected:
+            raise RuntimeError(f"expected {expected} {service} containers, found {len(replicas)}")
+        ids.extend(replicas)
+    codes = subprocess.check_output(
+        ["docker", "wait", *ids], env=environment, text=True
+    ).splitlines()
+    for container, code in zip(ids, codes, strict=True):
+        if code != "0":
+            raise RuntimeError(f"worker container {container} exited with code {code}")
+
+
 def main(*, partitioned: bool = False) -> int:
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--run-id", default=f"p{3 if partitioned else 2}-{uuid.uuid4().hex}")
@@ -203,7 +222,7 @@ def main(*, partitioned: bool = False) -> int:
                 wait.wait()
     if wait.returncode:
         raise RuntimeError(f"run-wait exited {wait.returncode}; inspect run-status")
-    compose("wait", "fetcher", "parser")
+    wait_workers(environment, target if scaled else args.fetchers, args.parsers)
     compose(*controller, "export-run")
     truth = args.truth
     if truth is None:
