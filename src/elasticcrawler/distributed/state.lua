@@ -7,6 +7,7 @@ local layers, hosts, host_counts = prefix..'layers', prefix..'hosts', prefix..'h
 local pages = prefix..'pages'
 local registry, routing = prefix..'frontiers', prefix..'host_partitions'
 local totals, completions = prefix..'partition_admitted', prefix..'partition_completed'
+local deliveries = prefix..'delivery_epochs'
 local op, run_id = ARGV[1], ARGV[2]
 local function valid(ok, why)
     if not ok then error('ElasticCrawler: '..why, 0) end
@@ -48,7 +49,7 @@ if op == 'init' then
               (get(meta,'partition_count') or '1')==ARGV[8], 'run configuration mismatch')
         return 0
     end
-    for _,k in ipairs({admitted,states,layers,hosts,host_counts,pages,frontier(0),registry,routing,totals,completions}) do
+    for _,k in ipairs({admitted,states,layers,hosts,host_counts,pages,frontier(0),registry,routing,totals,completions,deliveries}) do
         valid(kind(k) == 'none','orphaned run state')
     end
     for i=4,7 do number(ARGV[i]) end
@@ -195,6 +196,7 @@ end
 if op=='read_owned' then
     valid(partitioned, 'partition leases require schema 2')
     if status~='running' then return {} end
+    typed(deliveries,'hash',true)
     local node,session,limit,old=ARGV[3],ARGV[4],number(ARGV[5]),ARGV[6]
     valid(limit>0 and (#ARGV-6)%2==0, 'invalid read batch')
     local batches={}
@@ -217,6 +219,11 @@ if op=='read_owned' then
                     if reply then rows=reply[1][2] end
                 end
                 if rows and #rows>0 then
+                    -- The PEL contains a consumer name, but not the epoch at delivery.
+                    -- An explicit re-delivery transfers this binding to the claimant.
+                    for _,row in ipairs(rows) do
+                        redis.call('HSET',deliveries,depth..':'..p..':'..row[1],token..':'..session)
+                    end
                     batches[#batches+1]={stream,rows}
                     limit=limit-#rows
                     if limit==0 then break end
@@ -253,6 +260,10 @@ if op == 'publish' or op == 'finish' then
     if fetching and partitioned and pending[1][2]~=ARGV[8] then
         denied(prefix,ARGV[7],ARGV[8],p,ARGV[9],'pending_owner')
         return redis.error_reply('STALE_LEASE pending entry belongs to another consumer')
+    end
+    if fetching and partitioned and get(deliveries,location..mid)~=ARGV[9]..':'..ARGV[8] then
+        denied(prefix,ARGV[7],ARGV[8],p,ARGV[9],'delivery_epoch')
+        return redis.error_reply('STALE_LEASE original delivery epoch required')
     end
     if fetching then
         group(pages,'parsers')
@@ -292,6 +303,7 @@ if op == 'publish' or op == 'finish' then
         add(meta,ARGV[7]=='S' and 'succeeded' or 'failed',1)
     end
     redis.call('XACK',stream,cg,mid)
+    if fetching and partitioned then redis.call('HDEL',deliveries,location..mid) end
     return 1
 end
 if op=='advance' then

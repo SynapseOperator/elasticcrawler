@@ -132,7 +132,11 @@ class Ownership:
         members = {k.decode(): json.loads(v) for k, v in members.items()}
         leases = {k.decode(): json.loads(v) for k, v in leases.items()}
         for m in members.values():
-            m["valid"] = m["status"] in ("ACTIVE", "DRAINING") and m["expires_ms"] > now
+            m["valid"] = (
+                status == b"running"
+                and m["status"] in ("ACTIVE", "DRAINING")
+                and m["expires_ms"] > now
+            )
         for lease in leases.values():
             m = members.get(lease["node"])
             lease["valid"] = bool(

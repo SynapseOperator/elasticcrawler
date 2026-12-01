@@ -175,3 +175,52 @@ def test_old_fetch_context_cannot_ack_and_authorized_pages_survive_transfer(stre
     assert {
         event["operation"] for event in auth.snapshot()["events"] if event["kind"] == "denied"
     } >= {"read", "publish", "pending_owner"}
+
+
+def test_same_session_new_epoch_requires_redelivery(stream):
+    partition = host_partition(HOSTS[0])
+    auth = Ownership(stream)
+    auth.setup(member_ttl_ms=10000, lease_ttl_ms=400)
+    assert auth.register("A", "first-session")
+    auth.coordinate()
+    token = auth.acquire(partition, "A", "first-session")
+    assert token is not None
+    stream.admit([URLS[0]])
+    stream.seal()
+    binding_key = stream.prefix + ":delivery_epochs"
+    stream.client.set(binding_key, "wrong type")
+    with pytest.raises(ResponseError, match="unexpected type"):
+        stream.read_owned("A", "first-session", {partition: token})
+    assert stream.pending_owned(partition, "first-session") == 0
+    stream.client.delete(binding_key)  # This test's injected key in its unique run.
+    ((mid, task),) = stream.read_owned("A", "first-session", {partition: token})
+    response = fetched(task, "first-session")
+
+    # The session outlives its lease and still owns the original PEL entry.
+    time.sleep(0.45)
+    newer = auth.acquire(partition, "A", "first-session")
+    assert newer > token
+    with pytest.raises(LeaseLost, match="delivery epoch"):
+        stream.publish_owned(mid, response, "A", "first-session", newer)
+    assert stream.pending_owned(partition, "first-session") == 1
+    assert stream.client.xlen(stream.pages) == 0
+
+    # Stop this session before its successor explicitly claims the retained entry.
+    assert auth.release(partition, "A", "first-session", newer)
+    assert auth.leave("A", "first-session")
+    assert auth.register("A", "successor")
+    auth.coordinate()
+    last = auth.acquire(partition, "A", "successor")
+    assert last > newer
+    ((claimed_id, delivered),) = stream.read_owned(
+        "A", "successor", {partition: last}, old_consumer="first-session"
+    )
+    assert (claimed_id, delivered) == (mid, task)
+    fresh = fetched(delivered, "successor")
+    assert stream.publish_owned(mid, fresh, "A", "successor", last)
+    assert not stream.client.exists(binding_key)
+    assert not stream.publish_owned(mid, fresh, "A", "successor", last)
+    ((pid, page),) = stream.read_pages("parser")
+    assert page.fencing_token == last and page.fetch_session == "successor"
+    assert stream.finish(pid, page, True)
+    assert stream.advance(0) == "completed"
