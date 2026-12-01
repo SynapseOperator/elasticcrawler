@@ -93,7 +93,12 @@ function overview(d) {
   const s = d.summary || {},
     q = d.queues || {},
     p = q.pages || {};
-  const active = (role) => (d.workers || []).filter(w => w.role === role && w.status === "ACTIVE").length;
+  const active = (role) => {
+    const authoritative = role === "fetcher" ? s.partition_count > 1 : s.automatic_recovery === true;
+    return authoritative && d.sources?.redis?.state === "ok"
+      ? num((d.workers || []).filter(w => w.role === role && w.status === "ACTIVE").length)
+      : "—";
+  };
   const lastRecovery = (d.events || []).find(e => e.stream_source === "recovery_events");
   const progress = (a, b) => a == null || b == null || !b ? "—" : `${num(100 * a / b)}%`;
   return `${heading("Cluster overview", "A live view of crawl progress and cluster health.", badge(s.status || d.run?.status))}<div class="grid metrics">${metric("Pages succeeded", num(s.succeeded), "Committed successful pages")}${metric("Outstanding tasks", num(s.outstanding), "Parents remain outstanding through child admission")}${metric("Current throughput", val(s.current_pages_s, " /s"), "Completed pages per second")}${metric("Page backlog", num(p.backlog), "Backpressure backlog from crawl state")}</div>
@@ -151,7 +156,7 @@ function overview(d) {
       <section class="card" style="margin-top:16px">
       <div class="card-head"><div><h2>Activity & progress</h2><p>Separate discovery progress from the SimWeb target.</p></div></div>
       <div class="detail">
-      <div><span class="metric-label">Active fetchers / parsers</span><strong>${d.workers == null || d.sources?.redis?.state !== "ok" ? "—" : `${active("fetcher")} / ${active("parser")}`}</strong></div>
+      <div><span class="metric-label">Active fetchers / parsers</span><strong>${active("fetcher")} / ${active("parser")}</strong></div>
       <div><span class="metric-label">Succeeded / admitted</span><strong>${progress(s.succeeded, s.admitted)}</strong></div>
       <div><span class="metric-label">Succeeded / SimWeb target</span><strong>${progress(s.succeeded, s.target_pages)}</strong></div>
       </div><p class="muted" style="margin-top:16px">Latest recovery: ${lastRecovery ? `${esc(lastRecovery.kind)} · ${time(lastRecovery.at_ms)} · ${esc(lastRecovery.role)}` : "—"}</p>
@@ -185,7 +190,7 @@ function workers(d) {
       esc(w.role),
       badge(w.status),
       num(w.owned_partitions),
-      num(w.metrics?.in_flight),
+      ["ACTIVE", "DRAINING"].includes(w.status) && d.sources?.redis?.state === "ok" ? num(w.metrics?.in_flight) : "—",
       w.metrics?.rss_bytes == null ? "—" : `${num(w.metrics.rss_bytes / 1048576)} MiB`,
       num(w.metrics?.completed),
       num(w.metrics?.replays),

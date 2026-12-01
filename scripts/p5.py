@@ -76,7 +76,17 @@ def verify_export(
     if not scored["ok"] or scored["target_pages"] != expected_pages or any(reliability.values()):
         raise ValueError("incomplete independently reconciled run")
     if console:
-        save(evidence / "terminal.json", read_url(f"{console}/api/runs/{run}"))
+        # SQL export and scoring can finish between two Observer samples.
+        deadline = time.monotonic() + 30 + 2 * float(os.getenv("EC_SQL_SECONDS", "10"))
+        while True:
+            snapshot = read_url(f"{console}/api/runs/{run}")
+            score = snapshot["results"]["reconciliation"]
+            if score and score["ok"] and snapshot["postgres"].get("pages") == expected_pages:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Observer has not sampled the scored SQL export")
+            time.sleep(1)
+        save(evidence / "terminal.json", snapshot)
         save(evidence / "targets.json", read_url(f"{prom}/api/v1/targets"))
         # Retain the actual selected run's scraped series; missing timestamps stay missing.
         window = int(time.time() - start) + 5
