@@ -157,13 +157,18 @@ class Storage:
                     """
                     INSERT INTO ec.outbox(run_id,task_id,canonical_url,depth,failed,published_at)
                     VALUES (%s,%s,%s,%s,%s,CASE WHEN %s THEN clock_timestamp() END)
-                    ON CONFLICT (run_id,task_id) DO NOTHING RETURNING task_id
+                    ON CONFLICT DO NOTHING RETURNING task_id
                 """,
                     (page.run_id, page.task_id, page.canonical_url, page.depth, failed, failed),
                 ).fetchone()
                 if inserted is None:
                     # A concurrent winner may have different observations. Keep its page and edges.
-                    return self._lookup(conn, page.run_id, page.task_id)
+                    committed = self._lookup(conn, page.run_id, page.task_id)
+                    if committed is None or committed.canonical_url != page.canonical_url:
+                        raise ValueError(
+                            "outbox task ID and canonical URL identify different tasks"
+                        )
+                    return committed
                 common = (
                     page.run_id,
                     page.canonical_url,

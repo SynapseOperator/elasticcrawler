@@ -127,6 +127,21 @@ def test_concurrent_competing_observations_select_one_immutable_outcome(db, tmp_
         db.export(run_id, tmp_path)
 
 
+def test_outbox_conflict_requires_matching_identity(db):
+    page, parsed = fetched(new_run(db))
+    db.persist(page, parsed, "first")
+    other = URL + "/other"
+    for conflicting in (
+        replace(page, task_id=task_id(page.run_id, other)),
+        replace(page, canonical_url=other),
+    ):
+        with pytest.raises(ValueError, match="identify different tasks"):
+            db.persist(conflicting, parsed, "replay")
+    stats = db.stats(page.run_id)
+    assert stats["outbox"] == stats["pages"] == stats["edges"] == 1
+    assert stats["parser_tasks"] == {"first": 1}
+
+
 def test_failure_success_mutual_exclusion_and_run_isolation(db):
     first, second = new_run(db), new_run(db)
     page, parsed = fetched(first)
