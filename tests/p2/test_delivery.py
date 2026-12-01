@@ -71,7 +71,17 @@ def new_run(db, options, seeds, **limits):
 
 
 async def finish_run(
-    s, db, options, *, old=None, old_fetcher=None, high=32, low=8, prefetch=4, before_parse=None
+    s,
+    db,
+    options,
+    *,
+    old=None,
+    old_fetcher=None,
+    high=32,
+    low=8,
+    prefetch=4,
+    before_parse=None,
+    fetchers=1,
 ):
     async def monitor():
         while s.status() == "running":
@@ -79,11 +89,12 @@ async def finish_run(
             await asyncio.sleep(0.02)
 
     async with asyncio.timeout(90), asyncio.TaskGroup() as group:
-        group.create_task(
-            workers.fetch_worker(
-                s, DIGEST, options, high_water=high, low_water=low, old_consumer=old_fetcher
+        for _ in range(fetchers):
+            group.create_task(
+                workers.fetch_worker(
+                    s, DIGEST, options, high_water=high, low_water=low, old_consumer=old_fetcher
+                )
             )
-        )
         if before_parse:
             await before_parse()
         group.create_task(
@@ -223,8 +234,8 @@ def test_replay_window(window, db, tmp_path, monkeypatch):
                     "mid_pages_pel": checkpoint["pages_pending"],
                     "mid_admitted": checkpoint["admitted"],
                     "mid_outstanding": checkpoint["outstanding"],
-                    "pages": 48,
-                    "edges": 255,
+                    "pages": final["succeeded"],
+                    "edges": score["observed_edges"],
                     "final_outstanding": final["outstanding"],
                     "reconciled": score["ok"],
                 }
@@ -235,9 +246,13 @@ def test_replay_window(window, db, tmp_path, monkeypatch):
         asyncio.run(run(options))
 
 
-def test_bfs_short_path_and_depth_cap(db, tmp_path):
+@pytest.mark.parametrize("cap", [2, 10])
+def test_bfs_short_path_and_depth_cap(db, tmp_path, cap):
     # Two seeds; /short is slow. A fast chain could claim /goal at depth 3
     # under eager unlayered discovery, whereas /short reaches it at depth 2.
+    times = {}
+    fast_arrived = threading.Event()
+
     class Paths(SiteHandler):
         def do_GET(self):
             if self.path == "/robots.txt":
@@ -249,24 +264,31 @@ def test_bfs_short_path_and_depth_cap(db, tmp_path):
                 "/short": ["/goal"],
                 "/second": ["/goal"],
                 "/goal": ["/beyond"],
+                "/beyond": [],
             }
-            if self.path == "/short":
-                time.sleep(0.12)
+            times[self.path] = time.monotonic()
+            if self.path == "/fast":
+                fast_arrived.set()
+            elif self.path == "/short":
+                assert fast_arrived.wait(timeout=5)
+                time.sleep(0.25)
+                times["short_ready"] = time.monotonic()
             body = "".join(f'<a href="{d}">go</a>' for d in graph[self.path])
             self.reply(200, ("<html>" + body + "</html>").encode(), "text/html")
 
     with site(handler=Paths) as options:
         host = "http://site-001.sim"
-        s = new_run(db, options, [host + "/s1", host + "/s2"], max_depth=2)
-        state = asyncio.run(finish_run(s, db, options))
-        assert state["status"] == "limited"
+        s = new_run(db, options, [host + "/s1", host + "/s2"], max_depth=cap)
+        state = asyncio.run(finish_run(s, db, replace(options, concurrency=1), fetchers=2))
+        assert state["status"] == ("limited" if cap == 2 else "completed")
+        assert times["/fast"] < times["short_ready"] < times["/second"]
         db.export(s.run_id, tmp_path)
         pages = {
             p["canonical_url"]: p["depth"]
             for p in map(json.loads, (tmp_path / "pages.jsonl").read_text().splitlines())
         }
         assert pages[host + "/goal"] == pages[host + "/second"] == 2
-        assert host + "/beyond" not in pages
+        assert pages.get(host + "/beyond") == (None if cap == 2 else 3)
 
 
 def test_backpressure_with_paused_consumer(db, monkeypatch):

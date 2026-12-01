@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/SynapseOperator/elasticcrawler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SynapseOperator/elasticcrawler/actions/workflows/ci.yml) [![MIT 许可证](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-ElasticCrawler 研究一个可以用数据检验的问题：当工作节点宕机、主机分区迁移或解析能力变化时，爬虫能否仍然完整发现目标网页？**P1 已能运行单节点爬虫**。它从种子经 HTTP 发现链接，并行解析 HTML，保存页面和边，再与 SimWeb 真值独立对账。
+ElasticCrawler 用自建 Web 靶场研究网页发现、任务交付与故障恢复。可以运行单节点基线，也可以启动通过 Redis Streams 通信的独立 Fetcher 和 Parser。分布式爬取结果保存到 PostgreSQL，再与 SimWeb 的独立真值逐一核对页面、正文摘要和完整链接图。
 
 ## 当前可用
 
@@ -12,17 +12,20 @@ ElasticCrawler 研究一个可以用数据检验的问题：当工作节点宕�
 | --- | --- |
 | SimWeb | 单个 Python 进程按 Host 和路径返回 HTML，提供真实链接、robots 规则和可复现的故障场景。 |
 | 真值与校验 | 导出规范 URL、响应正文大小、摘要和出链；从种子遍历导出的图，检查覆盖情况。 |
-| 本地环境 | Compose 启动 SimWeb、Redis 8 和 PostgreSQL 并检查健康状态；两种存储供 P2 接入。 |
 | 单节点爬虫 | asyncio/aiohttp 抓取、精确准入、分 Host 限速、robots、lxml 线程池或进程池、JSONL 记录与对账。 |
+| 分布式爬虫 | 独立的 Fetcher 与 Parser 副本、分层消费组、原子 URL 准入、PostgreSQL 页面和边、事务发件箱与受控消息重放。 |
 
 ```mermaid
 flowchart LR
-    C[单节点爬虫] -->|HTTP| S[SimWeb]
-    C -->|实测页面与边| V
-    P[TOML 配置和种子] --> S
-    P --> E[离线真值导出]
-    E --> J[JSONL 真值]
-    J --> V[可达性和一致性校验]
+    C[运行控制器] -->|种子| F[(Redis frontier)]
+    F --> W[Fetcher]
+    W <-->|HTTP| S[SimWeb]
+    W --> B[(Redis pages)]
+    B --> P[Parser]
+    P -->|同一事务| D[(PostgreSQL 页面、边和发件箱)]
+    D -->|Parser 发布已提交的发现| F
+    D -->|导出| V[离线对账]
+    T[同一配置的真值] --> V
 ```
 
 ## 快速启动
@@ -43,11 +46,21 @@ curl --noproxy "*" -H "Host: site-001.sim" http://127.0.0.1:8080/p/0
 | 命令 | 用途 |
 | --- | --- |
 | `make lint` / `make format` | 检查或应用 Python 代码风格 |
-| `make test` | 运行单元测试与真实 HTTP 集成测试 |
+| `make test` / `make test-p2` | 在真实 Redis 与 PostgreSQL 环境运行全部测试或仅运行分布式测试 |
 | `make bench-parser` | 对同一批 HTML 比较同步、线程池、进程池解析 |
 | `make truth` | 导出小规模开发真值 |
 | `make logs` | 查看服务日志 |
 | `make down` | 停止服务，保留数据库卷 |
+
+### 运行分布式爬虫
+
+在项目虚拟环境中执行以下命令，启动两个 Fetcher 和两个 Parser。
+
+```sh
+python scripts/p2.py --profile configs/small.toml --fetchers 2 --parsers 2
+```
+
+未激活虚拟环境时，Linux 或 WSL 使用 `.venv/bin/python`，PowerShell 使用 `.\.venv\Scripts\python.exe`。脚本迁移数据库，准入种子，等待全部任务结束，从 PostgreSQL 导出记录并对账。`artifacts/runs/<run_id>/reconciliation.json` 给出页面、摘要和链接边的匹配结果。 [分布式运行指南](docs/distributed.md)
 
 ## 实验复现
 
@@ -55,6 +68,6 @@ curl --noproxy "*" -H "Host: site-001.sim" http://127.0.0.1:8080/p/0
 
 ## 路线图
 
-P1 已实现单节点抓取和并行解析；P2 接入 Streams 与持久化；P3–P4 验证分区、故障接管、背压和终止检测；P5–P6 引入监控、Kubernetes 与 KEDA；P7 开展 E1–E7 七组实验；P8 完成报告和演示。 [架构与拟定接口](docs/architecture.md) · [路线图与实验设计](docs/roadmap.md)
+P1 和 P2 提供单节点与分布式爬取。P3–P4 将实现 Host 分区、租约与自动接管。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。 [架构](docs/architecture.md) · [路线图与实验设计](docs/roadmap.md)
 
 欢迎通过贡献指南报告问题或提出建议。项目原创代码与文档采用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
