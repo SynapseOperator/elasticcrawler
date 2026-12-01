@@ -254,6 +254,19 @@ class Storage:
                 (run_id,),
             ).fetchone()["n"]
 
+    def stale_outbox(self, run_id: str, after: str, age_ms: int) -> list[str]:
+        with self.pool.connection() as conn:
+            return [
+                row["task_id"]
+                for row in conn.execute(
+                    """SELECT task_id FROM ec.outbox
+                    WHERE run_id=%s AND published_at IS NULL AND task_id > %s
+                      AND created_at < clock_timestamp() - %s * interval '1 millisecond'
+                    ORDER BY task_id LIMIT 32""",
+                    (run_id, after, age_ms),
+                )
+            ]
+
     def stats(self, run_id: str) -> dict:
         """Exact per-run row counts, plus separately labelled shared on-disk footprints."""
         stats = {}

@@ -46,7 +46,8 @@ if op == 'init' then
     typed(meta,'hash',true)
     if kind(meta) ~= 'none' then
         valid(get(meta,'digest') == ARGV[3] and
-              (get(meta,'partition_count') or '1')==ARGV[8], 'run configuration mismatch')
+              (get(meta,'partition_count') or '1')==ARGV[8] and
+              (get(meta,'automatic_recovery') or '0')==ARGV[9], 'run configuration mismatch')
         return 0
     end
     for _,k in ipairs({admitted,states,layers,hosts,host_counts,pages,frontier(0),registry,routing,totals,completions,deliveries}) do
@@ -54,14 +55,15 @@ if op == 'init' then
     end
     for i=4,7 do number(ARGV[i]) end
     local partitions = number(ARGV[8])
-    valid(partitions>=1 and partitions<=64 and #ARGV>=10 and (#ARGV-8)%2==0
+    valid((ARGV[9]=='0' or (ARGV[9]=='1' and partitions>1)), 'invalid recovery mode')
+    valid(partitions>=1 and partitions<=64 and #ARGV>=11 and (#ARGV-9)%2==0
         and ARGV[3] ~= '', 'invalid partition/host configuration')
-    for i=9,#ARGV,2 do
+    for i=10,#ARGV,2 do
         valid(#ARGV[i]>0 and number(ARGV[i+1])<partitions,'invalid host partition')
     end
     if partitions==1 then init_group(frontier(0),'fetchers') end
     init_group(pages,'parsers')
-    for i=9,#ARGV,2 do
+    for i=10,#ARGV,2 do
         redis.call('SADD',hosts,ARGV[i])
         if partitions>1 then redis.call('HSET',routing,ARGV[i],ARGV[i+1]) end
     end
@@ -69,7 +71,7 @@ if op == 'init' then
     redis.call('HSET',meta,'status','running','digest',ARGV[3],'sealed','0','depth','0',
         'max_depth',ARGV[4],'max_pages',ARGV[5],'per_host_pages',ARGV[6],'max_url_length',ARGV[7],
         'outstanding','0','admitted','0','succeeded','0','failed','0','pages_backlog','0',
-        'duplicates','0','limited','0','out_of_scope','0','partition_count',ARGV[8])
+        'duplicates','0','limited','0','out_of_scope','0','partition_count',ARGV[8],'automatic_recovery',ARGV[9])
     return 1
 end
 typed(meta,'hash',false)
@@ -99,7 +101,18 @@ local partitions=number(get(meta,'partition_count') or '1')
 local partitioned=partitions>1
 valid(redis.call('SCARD',admitted)==total and redis.call('HLEN',states)==total
     and total==outstanding+succeeded+failed and backlog<=outstanding, 'inconsistent task accounting')
-if op == 'admit' then
+if op == 'admit' or op == 'admit_granted' then
+    local granted=op=='admit_granted'
+    local start=granted and 9 or 6
+    if get(meta,'automatic_recovery')=='1' and ARGV[4]~='' then
+        local mid,session,epoch=ARGV[6],ARGV[7],ARGV[8]
+        local current=get(states,ARGV[5]) or ''
+        if not granted or status~='running' or not parser_grant(prefix,session,epoch,mid)
+            or string.match(current,'^P:%d+:%d+:(%d+%-%d+)$')~=mid then
+            parser_event(prefix,'denied',{session=granted and session or '',task_id=ARGV[5],mid=mid,operation='admit'})
+            return redis.error_reply('STALE_PARSER admission refused')
+        end
+    end
     valid(status=='running', 'run is closed')
     typed(hosts,'set',false)
     typed(host_counts,'hash',true)
@@ -107,13 +120,13 @@ if op == 'admit' then
         typed(registry,'set',true); typed(routing,'hash',false); typed(totals,'hash',true)
     end
     local level, source, parent = number(ARGV[3]), ARGV[4], ARGV[5]
-    local n=(#ARGV-5)/3
+    local n=(#ARGV-start+1)/3
     valid(n>0 and n<=128 and n==math.floor(n), 'invalid admission batch')
     local sealed=get(meta,'sealed')=='1'
     if source=='' then
         valid(level==0, 'invalid seed depth')
         if sealed then
-            for i=6,#ARGV,3 do
+            for i=start,#ARGV,3 do
                 valid(redis.call('SISMEMBER',admitted,ARGV[i])==1,'external seed input sealed')
             end
             return 0
@@ -129,7 +142,7 @@ if op == 'admit' then
     count(meta,'duplicates'); count(meta,'limited'); count(meta,'out_of_scope'); count(layers,tostring(level))
     local fresh, local_seen, occupancy, destinations = {}, {}, {}, {}
     local repeated, limited, outside = 0,0,0
-    for i=6,#ARGV,3 do
+    for i=start,#ARGV,3 do
         local url,id,host=ARGV[i],ARGV[i+1],ARGV[i+2]
         valid(#url>0 and #id==64 and #host>0, 'invalid candidate')
         if local_seen[url] or redis.call('SISMEMBER',admitted,url)==1 then repeated=repeated+1
@@ -249,6 +262,11 @@ if op == 'publish' or op == 'finish' then
         end
     end
     if state=='S' or state=='E' or (fetching and string.sub(state,1,2)=='P:') then return 0 end
+    local parser_fenced=not fetching and get(meta,'automatic_recovery')=='1'
+    if parser_fenced and (status~='running' or not parser_grant(prefix,ARGV[8],ARGV[9],mid)) then
+        parser_event(prefix,'denied',{session=ARGV[8] or '',task_id=id,mid=mid,operation='finish'})
+        return redis.error_reply('STALE_PARSER finish refused')
+    end
     local location=level..':'..(partitioned and p..':' or '')
     valid(status=='running' and level==depth and
         state==(fetching and 'F:' or 'P:')..location..mid,'invalid stage or message identity')
@@ -267,6 +285,10 @@ if op == 'publish' or op == 'finish' then
     end
     if fetching then
         group(pages,'parsers')
+        if get(meta,'automatic_recovery')=='1' then
+            typed(prefix..'recovered_frontier','hash',true)
+            typed(prefix..'recovery_events','stream',true)
+        end
         if partitioned then
             -- Verify the outgoing envelope against its actual source entry. A valid
             -- lease on one stream cannot authorize a payload naming another.
@@ -294,6 +316,18 @@ if op == 'publish' or op == 'finish' then
         if partitioned then
             typed(completions,'hash',true); typed(totals,'hash',false)
             valid(count(completions,p)<count(totals,p),'invalid partition completion count')
+        end
+        if parser_fenced then
+            local old=get(prefix..'recovered_pages',id)
+            if old then
+                local member=cp_record(prefix..'parser_sessions',ARGV[8])
+                parser_event(prefix,'recovered',{node=member.node,session=ARGV[8],from_session=old,
+                    mid=mid,task_id=id,stream=pages})
+                redis.call('HDEL',prefix..'recovered_pages',id)
+            end
+            redis.call('HDEL',prefix..'parser_deliveries',mid)
+        end
+        if partitioned then
             add(completions,p,1)
         end
         redis.call('HSET',states,id,ARGV[7])
@@ -304,7 +338,28 @@ if op == 'publish' or op == 'finish' then
     end
     redis.call('XACK',stream,cg,mid)
     if fetching and partitioned then redis.call('HDEL',deliveries,location..mid) end
+    if fetching and get(meta,'automatic_recovery')=='1' and redis.call('HDEL',prefix..'recovered_frontier',id)>0 then
+        local event={kind='recovered',role='fetcher',at_ms=server_ms(),task_id=id,mid=mid,stream=stream,
+                     session=ARGV[8],node=ARGV[7],token=tonumber(ARGV[9]),partition=tonumber(p),depth=level}
+        redis.call('XADD',prefix..'recovery_events','*','event',cjson.encode(event))
+    end
     return 1
+end
+if op=='outbox_path' then
+    -- A committed, unpublished SQL intent should still have its delivered Pages entry.
+    local state=get(states,ARGV[3]) or ''
+    local mid=string.match(state,'^P:%d+:%d+:(%d+%-%d+)$')
+    if not mid then return 0 end
+    local entry=redis.call('XRANGE',pages,mid,mid)
+    local pending=redis.call('XPENDING',pages,'parsers',mid,mid,1)
+    local binding=get(prefix..'parser_deliveries',mid) or ''
+    local session=string.match(binding,'^([^|]+)|%d+$')
+    if #entry~=1 or #pending~=1 or session~=pending[1][2] then return 0 end
+    local fields=entry[1][2]
+    for i=1,#fields,2 do
+        if fields[i]=='task_id' then return fields[i+1]==ARGV[3] and 1 or 0 end
+    end
+    return 0
 end
 if op=='advance' then
     if status~='running' then return status end
@@ -321,6 +376,14 @@ if op=='advance' then
     end
     local pg=group(pages,'parsers')
     if not drained(depth) or pg.pending>0 or pg.lag>0 or backlog>0 then return status end
+    if get(meta,'automatic_recovery')=='1' then
+        for _,suffix in ipairs({'delivery_epochs','parser_deliveries','recovered_frontier','recovered_pages'}) do
+            if redis.call('HLEN',prefix..suffix)>0 then
+                redis.call('HSET',prefix..'diagnostics','unresolved_binding',suffix)
+                return status
+            end
+        end
+    end
     if number(ARGV[3])~=0 then return status end
     local next_depth=tostring(depth+1)
     if outstanding>0 then

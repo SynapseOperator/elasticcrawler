@@ -1,7 +1,10 @@
 """Host-routed SimWeb HTTP service."""
 
+import json
 import logging
+import os
 import re
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
@@ -17,6 +20,16 @@ class SiteServer(ThreadingHTTPServer):
     def __init__(self, config: Config, address: tuple[str, int]) -> None:
         self.graph = Graph(config)
         self.site_by_host = {name: n for n, name in enumerate(self.graph.hosts)}
+        self.observed_run = os.getenv("EC_OBSERVE_RUN", "")
+        self.counter_lock = threading.Lock()
+        self.seen_urls: set[tuple[str, str]] = set()
+        self.counts = dict(
+            total_requests=0,
+            page_requests=0,
+            robots_requests=0,
+            redirect_requests=0,
+            retry_requests=0,
+        )
         super().__init__(address, SiteHandler)
 
 
@@ -40,6 +53,21 @@ class SiteHandler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", [])
         authority = hosts[0].lower() if len(hosts) == 1 else ""
         host, sep, port = authority.partition(":")
+        if (
+            self.path == "/__observations"
+            and server.observed_run
+            and host in {"127.0.0.1", "localhost"}
+        ):
+            with server.counter_lock:
+                unique = len(server.seen_urls)
+                report = dict(
+                    run_id=server.observed_run,
+                    **server.counts,
+                    unique_page_urls=unique,
+                    duplicate_page_requests=server.counts["page_requests"] - unique,
+                )
+            self.reply(200, json.dumps(report).encode(), "application/json")
+            return
         if sep and (not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535):
             self.reply(400, b"invalid port\n")
             return
@@ -47,6 +75,20 @@ class SiteHandler(BaseHTTPRequestHandler):
         if site is None:
             self.reply(404, b"unknown site\n")
             return
+        if server.observed_run and self.command == "GET":
+            category = (
+                "robots"
+                if self.path == "/robots.txt"
+                else "redirect"
+                if self.headers.get("X-SimWeb-Kind") == "redirect"
+                else "page"
+            )
+            with server.counter_lock:
+                server.counts["total_requests"] += 1
+                server.counts[category + "_requests"] += 1
+                server.counts["retry_requests"] += self.headers.get("X-SimWeb-Retry") == "1"
+                if category == "page":
+                    server.seen_urls.add((host, self.path))
         if self.path == "/robots.txt":
             self.reply(200, b"User-agent: *\nAllow: /p/\nDisallow: /fault/\n")
             return
