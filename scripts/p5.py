@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlencode
@@ -248,9 +249,9 @@ def main() -> None:
                     snapshot = read_url(f"{console}/api/runs/{run}")
                     point.update(snapshot)
                     point["events"] = read_url(f"{console}/api/runs/{run}/events?limit=40")
-                except (URLError, TimeoutError) as exc:
+                except (HTTPException, OSError, ValueError) as exc:
                     point["observer_error"] = (
-                        str(exc.reason) if isinstance(exc, URLError) else "timeout"
+                        str(exc.reason) if isinstance(exc, URLError) else type(exc).__name__
                     )
             points.write(json.dumps(point, separators=(",", ":")) + "\n")
             points.flush()
