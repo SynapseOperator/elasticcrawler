@@ -11,6 +11,9 @@ make test
 make lint
 make format
 make truth
+make crawl
+make reconcile
+make bench-parser
 make down
 ```
 
@@ -26,9 +29,11 @@ In Windows PowerShell use `py -3.12 scripts/dev.py setup` and replace `setup` wi
 | Redis | Project network only, port 6379 | AOF in the project Redis volume |
 | PostgreSQL | Project network only, port 5432 | Project PostgreSQL volume |
 
-All three services start independently. `up` builds the image and waits for health. `smoke` checks a real HTTP response, container DNS, Redis Streams/Bloom command availability and a PostgreSQL query. Local service names and aliases are supplied by [Compose networking](https://docs.docker.com/compose/how-tos/networking/).
+All three infrastructure services start independently. The optional `crawler` Compose profile runs a one-shot job. Its runtime dependencies are pinned in `requirements-runtime.lock`. To exercise only the crawl path, start SimWeb with `docker compose up -d --wait simweb`. The crawler uses the project network and local files. `up` builds the image and waits for health. `smoke` checks a real HTTP response, container DNS, Redis Streams/Bloom command availability and a PostgreSQL query. Local service names and aliases are supplied by [Compose networking](https://docs.docker.com/compose/how-tos/networking/).
 
 Run `docker compose ps` for current state and `docker compose config --quiet` to validate interpolation without printing the password. `make logs` shows a bounded snapshot; `docker compose logs -f simweb` follows service messages. `make down` removes the project containers and network while retaining data. **An explicit `docker compose down --volumes` deletes the project's persisted databases.** Use it only for an intentional reset. PostgreSQL reads its initial password when creating a fresh database. Keep the local environment file with its volume.
+
+See the [P1 crawler guide](crawler.md) for CLI options, fresh run directories, fault trials and standalone scoring.
 
 ## Quality and evidence
 

@@ -6,6 +6,7 @@ import os
 import secrets
 import subprocess
 import sys
+import uuid
 import venv
 from pathlib import Path
 
@@ -86,9 +87,16 @@ print('Verified 200 Docker DNS aliases and HTTP via the virtual hostname')
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices="setup up down logs test lint format truth smoke".split()
+        "command",
+        choices="setup up down logs test lint format truth smoke crawl reconcile bench-parser".split(),
     )
-    command = parser.parse_args().command
+    parser.add_argument("--parser-mode", choices=("thread", "process"), default="thread")
+    parser.add_argument(
+        "--output", type=Path, help="crawl directory under artifacts/runs, or benchmark JSON"
+    )
+    parser.add_argument("--profile", type=Path, default=Path("configs/small.toml"))
+    args = parser.parse_args()
+    command = args.command
     os.chdir(ROOT)
     match command:
         case "setup":
@@ -120,6 +128,58 @@ def main() -> None:
             )
             run(PYTHON, "-m", "coverage", "report", "--show-missing")
             run(PYTHON, "-m", "coverage", "xml", "-o", "artifacts/tests/coverage.xml")
+        case "crawl":
+            root = Path("artifacts/runs")
+            target = args.output or root / uuid.uuid4().hex
+            relative = target.resolve().relative_to(root.resolve())
+            target.mkdir(parents=True, exist_ok=True)
+            user = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name == "posix" else []
+            run(
+                *COMPOSE,
+                "run",
+                "--build",
+                "--rm",
+                "--no-deps",
+                *user,
+                "crawler",
+                "crawl",
+                "--compose",
+                "--profile",
+                args.profile.as_posix(),
+                "--parser-mode",
+                args.parser_mode,
+                "--output",
+                (Path("artifacts/runs") / relative).as_posix(),
+            )
+            (root / "last-run.txt").write_text(str(relative.as_posix()), encoding="utf-8")
+            print(f"Saved crawl in {target}")
+        case "reconcile":
+            root = Path("artifacts/runs")
+            target = args.output or root / (root / "last-run.txt").read_text(encoding="utf-8")
+            truth = target / "oracle" / "truth.jsonl"
+            run(
+                PYTHON,
+                "-m",
+                "elasticcrawler.simweb",
+                "truth",
+                "--config",
+                args.profile,
+                "--output",
+                truth,
+            )
+            run(PYTHON, "-m", "elasticcrawler.cli", "reconcile", "--run", target, "--truth", truth)
+        case "bench-parser":
+            published = subprocess.check_output([*COMPOSE, "port", "simweb", "80"], text=True)
+            port = published.strip().rsplit(":", 1)[1]
+            run(
+                PYTHON,
+                "-m",
+                "elasticcrawler.bench",
+                "--port",
+                port,
+                "--output",
+                args.output or Path("artifacts/p1/bench.json"),
+            )
         case "truth":
             target = Path("artifacts/small/truth.jsonl")
             target.parent.mkdir(parents=True, exist_ok=True)

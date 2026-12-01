@@ -21,7 +21,9 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements-dev.lock
+          cache-dependency-path: |
+            requirements-dev.lock
+            requirements-runtime.lock
       - name: Check files selected for publication
         run: python scripts/check_public.py
       - name: Install development environment
@@ -38,6 +40,12 @@ jobs:
         run: make up
       - name: Exercise HTTP, DNS, Redis and PostgreSQL
         run: make smoke
+      - name: Crawl and score the small corpus with each parser pool
+        run: |
+          make crawl
+          make reconcile
+          python scripts/dev.py crawl --parser-mode process --output artifacts/runs/process
+          python scripts/dev.py reconcile --output artifacts/runs/process
       - name: Show service logs on failure
         if: failure()
         run: make logs

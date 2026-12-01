@@ -5,11 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "elasticcrawler"
 version = "0.1.0.dev0"
-description = "Deterministic HTTP testbed for distributed crawler experiments"
+description = "Single-node asynchronous crawler and deterministic HTTP testbed"
 requires-python = ">=3.12,<3.13"
 license = "MIT"
 readme = "README.md"
-dependencies = []
+dependencies = ["aiohttp==3.14.5", "idna==3.20", "lxml==6.2.1", "Protego==0.7.0", "psutil==7.2.2", "yarl==1.25.1"]
+
+[project.scripts]
+elasticcrawler = "elasticcrawler.cli:main"
 
 [project.optional-dependencies]
 dev = ["coverage==7.18.0", "pytest==9.2.0", "ruff==0.17.6"]
