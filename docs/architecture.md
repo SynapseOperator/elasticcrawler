@@ -1,58 +1,43 @@
 # Architecture and correctness contracts
 
-## Running in P1
+## Running systems
 
-SimWeb and the crawler are independent processes. It maps an HTTP Host and page path to a deterministic representation. Offline tools export the oracle and traverse its edges. Redis and PostgreSQL start with persistent volumes so developers can check connectivity and capabilities. SimWeb has no database dependency. A client needs only the HTTP endpoint; only the experiment scorer reads the oracle.
+SimWeb serves deterministic HTML through HTTP. A virtual Host and path identify a representation. It operates independently of the stores. Both crawler modes learn destinations by parsing the bytes they receive. The offline scorer compares finished results with truth from the matching SimWeb configuration.
 
-### Single-node data path
+The P1 single-node baseline owns a canonical-URL state map on the event loop, one aiohttp session, a bounded body queue and a persistent thread or process pool. Parsers write JSONL and admit links. A breadth-first layer closes after its HTTP requests, parsing and discoveries finish. [Single-node guide](crawler.md)
 
-Seeds enter a canonical-URL state map owned by the event loop. A fixed set of fetch workers shares one aiohttp session. A bounded queue holds fetched bodies, and parser workers offload lxml to a persistent thread or process pool. Each successful parser completion writes its source’s edges and page record and admits new destinations. One output directory holds one run. The scorer reads the finished JSONL and the offline oracle.
-
-Breadth-first layers give each page its shortest hop depth. A frontier item's outstanding count is released after failure or after parsing and discovery. The scheduler can close a layer when this count reaches zero, then starts the next layer or finishes. A full body buffer can pause producers; parsers can always publish the next layer's URL strings. See [operator guide](crawler.md) for limits and metric definitions.
-
-## Target architecture (P2–P6)
+### P2 data plane
 
 ```mermaid
 flowchart LR
-    F[Fetcher] -->|HTTP GET| W[SimWeb]
-    R[(Redis Streams)] -->|frontier partition| F
-    F -->|pages| R
-    R -->|pages consumer group| P[Parser]
-    P -->|admit discovered URLs| R
-    P -->|page and edges| DB[(PostgreSQL)]
-    C[Coordinator] <-->|membership, leases, run state| R
-    K[KEDA] -. backlog and pending work .-> P
+    R[Run controller] -->|atomic seed admission| F[(Redis frontier by depth)]
+    F -->|fetchers group| W[Fetcher replicas]
+    W <-->|host-checked HTTP| S[SimWeb]
+    W -->|publish bytes and ACK frontier| Q[(Redis pages)]
+    Q -->|parsers group| P[Parser replicas]
+    P -->|one transaction| D[(PostgreSQL pages, edges, failures and outbox)]
+    D -->|committed discoveries| P
+    P -->|idempotent child admission| F
+    P -->|finish and ACK pages| Q
 ```
 
-The data plane carries URL tasks, HTTP bodies, extracted edges and durable page records. A Fetcher limits concurrency and rate per host. An asyncio event loop multiplexes socket I/O. A Parser resolves anchors against the effective URL, measures entity bytes and emits discoveries. Retain both thread-pool and optional process-pool implementations. Compare identical parsing work, including transfer overhead.
+The data plane has one logical partition, labelled 0. Fetchers reuse the P1 network policy and Parsers invoke the P1 lxml function in a thread or process pool. Their only shared state is in Redis and PostgreSQL. Redis owns run-scoped URL membership, stage identities, task counts and delivery. SQL owns immutable results and the intent to publish discoveries. Body messages carry unmodified bytes. [Messages and database keys](distributed.md#message-and-storage-contracts)
 
-The control plane owns run creation, seed admission, membership, leases, recovery, progress and termination. Hash the canonical host with a stable digest into fixed partitions (initial design: 64). A consistent hash ring maps partitions to live Fetchers. The partition count and hash algorithm are fixed within a run. Redis holds queues, admission state, epochs and active work. PostgreSQL holds results and durable publication intent. Workers can disappear with all their local buffers.
+The control plane creates the run with its seeds, configuration digest and source revision, initializes groups, seals seed input and advances BFS layers. Parser admission can append to the next layer while Fetchers pause at the Pages high-water mark. Only the current layer is eligible for fetching. Once its work has committed, admission at the next depth preserves the shortest hop count for each destination, including multi-seed runs.
 
-## Proposed interfaces
-
-The following are wire and storage proposals for later phases. Stream creation and business tables begin in P2.
-
-| Interface | Proposed fields | Identity and use |
-| --- | --- | --- |
-| `ec:{run_id}:frontier:{partition}` | `schema_version, run_id, canonical_url, source_url?, depth, task_id` | Stable task ID per run and canonical URL. The consumer records its ownership epoch on claim. |
-| `ec:{run_id}:pages` | `schema_version, run_id, task_id, requested_url, effective_url, status, content_type, body_bytes, body, partition, fence` | Binary body in the P2 design, with bounded message size. Any later blob reference must be durable before publication. |
-| PostgreSQL `pages` | `run_id, canonical_url, effective_url, status, body_bytes, body_sha256` | Primary key `(run_id, canonical_url)` supports idempotent upsert. Define redirect and retry policy at P2. |
-| PostgreSQL `edges` | `run_id, source_url, destination_url` | Primary key on all three fields. Destinations can be discovered before fetching. |
-| Run metadata | `run_id, config_digest, seed_urls, code_revision, phase` | Use a fresh run ID for each trial. Prefix Redis keys and scope every database query and unique constraint by run. |
+The outstanding count starts at one per admitted URL. A Fetcher's handoff preserves that count. Each Parser first commits the result and outbox, publishes all children, marks the intent published and then finishes the source task. The serialized Redis transition checks the stable task stage and stream ID before decrementing and acknowledging. Completion also requires sealed input, zero uncompleted layer work, zero undelivered and pending entries, and agreement with SQL outcomes and pending intents. [Replay windows and completion](distributed.md#delivery-and-replay)
 
 ## URL identity
 
-Start from the HTTP response's effective URL. Resolve relative references, remove the fragment, lowercase the scheme and hostname, canonicalize international hostnames, remove default ports, normalize dot segments and use `/` for an empty HTTP path. Accept HTTP(S) within the experiment's host allowlist. Preserve path case, significant trailing slash, repeated query keys, query order and reserved percent-escapes. Avoid globally removing parameters or sorting queries. Configure any trap-specific exclusions explicitly and store the policy in the run metadata. Count uncompressed HTML entity bytes, excluding HTTP headers and chunk framing. SimWeb serves identity encoding.
+Resolve relative references against the HTTP response's effective URL, subject to the first valid HTML base href. Remove fragments, lowercase the scheme and hostname, canonicalize international hostnames, remove default ports, normalize dot segments and use `/` for an empty HTTP path. Accept HTTP(S) within the experiment's allowlist. Preserve path case, significant trailing slash, repeated query keys, query order and reserved percent escapes. The page key uses the canonical requested URL. Edges retain their source even when another source has already discovered the destination. The body measurement counts entity bytes, excluding headers and chunk framing. SimWeb serves identity encoding. [URL and HTTP policy](crawler.md#network-policy-and-limits)
 
-## Recovery and completion
+## Target architecture for P3–P6
 
-1. **Admission.** Use exact membership as the coverage baseline. An atomic Redis operation must admit a canonical URL, publish its frontier item and account for the work together. Specify key types, preconditions and repair for errors or uncertain client replies. A crash between a separate seen mark and enqueue can otherwise lose the only reference to a page. Evaluate Bloom separately in E7 and measure missed URLs against the oracle. [Redis Bloom filter](https://redis.io/docs/latest/develop/data-types/probabilistic/bloom-filter/)
-2. **Acknowledgement.** Publish the fetched body durably before acknowledging its frontier item. Commit the parsed page, edges and a durable record of derived work before finishing the pages item. One proposed bridge between PostgreSQL and Redis is a transactional outbox with replay-safe admission. Acknowledge after all derived tasks are reliably accounted for. An uncertain commit must be safe to replay. Claim abandoned pending items after an idle threshold. Discard or trim a stream range only when all relevant groups can safely release it. Unconditional length-based truncation can strand pending work. [Redis XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/)
-3. **Leases.** Keep an owner and monotonically increasing fencing token per partition. Renewal, handoff and stream publication must check the active owner and epoch atomically at the authoritative store. A paused former owner can resume after TTL expiry. Downstream writes must also reject stale epochs or consume only previously authorized immutable events. Validate this race under pause/resume and crash injection.
-4. **Backpressure.** Bound local fetch and parse buffers, limit outstanding requests and slow admission from streams when downstream work accumulates. Keep unacknowledged work recoverable.
-5. **Termination.** Seal external seed input. Track admitted work until durable completion, including PEL entries, in-flight fetch/parse, unreleased outbox items and recovery claims. A proposed completion protocol closes a run epoch only when authoritative accounting reaches zero with admission sealed, checked atomically against new work. Validate crash and replay transitions before treating zero as final.
-6. **Elasticity.** On scale-in, stop new claims, finish or return in-flight work, and leave unacknowledged messages reclaimable. Size Parser replicas using outstanding work, PEL and lag with a recovery-capable minimum. A consumer may have zero lag and still be parsing. Fetcher concurrency is bounded by assigned partitions and host limits.
+| Phase | Change to the running system | Correctness obligation |
+| --- | --- | --- |
+| P3 | Hash the canonical Host into 64 fixed partitions; map partitions to live Fetchers with consistent hashing and leases. | Fix the hash algorithm and partition count per run. Validate active ownership and monotonic fencing tokens during renewal, handoff and authorized writes. |
+| P4 | Detect stopped owners, reclaim deliveries and coordinate backpressure and termination across membership changes. | Test an expired owner resuming after handoff, outstanding PEL entries and SQL work surviving restart. Close admission and include all derived work before declaring completion. |
+| P5 | Expose run-scoped metrics to Prometheus and Grafana. | Separate stream history, lag, pending work, outbox backlog, HTTP sends and logical task completion. |
+| P6 | Deploy workloads to Kubernetes and scale Parser replicas with KEDA. | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |
 
-## Deployment and evidence
-
-Compose provides a project-scoped network and per-service volumes. A single Redis and a single PostgreSQL instance are failure domains. Worker crash tolerance alone cannot establish durability across a storage outage. P5 will expose run-scoped counts, stream lag and pending work, lease changes, retries and latency to Prometheus and Grafana. P6 will add Kubernetes workloads, readiness, termination grace periods, storage and KEDA rules. Version experiment inputs, software revisions and raw results for every trial; score only against the matching oracle.
+The P2 storage instances each form a single failure domain. P2 recovery covers immutable SQL commits and operator-controlled replay while shared state remains available. Storage failover, coordinated failback and global exactly-once execution require separate designs and evidence. E7 will compare Bloom filtering with the exact-membership baseline. [Roadmap and experiments](roadmap.md)

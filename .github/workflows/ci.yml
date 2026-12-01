@@ -30,7 +30,7 @@ jobs:
         run: make setup
       - name: Lint and check formatting
         run: make lint
-      - name: Test with coverage
+      - name: Run P0, P1 and P2 tests with real Redis and PostgreSQL
         run: make test
       - name: Export and traverse the small fixture
         run: make truth
@@ -46,6 +46,14 @@ jobs:
           make reconcile
           python scripts/dev.py crawl --parser-mode process --output artifacts/runs/process
           python scripts/dev.py reconcile --output artifacts/runs/process
+      - name: Crawl, export SQL results and reconcile using two Fetchers and two Parsers
+        env:
+          COMPOSE_PROJECT_NAME: elasticcrawler
+        run: .venv/bin/python scripts/p2.py --profile configs/small.toml --run-id ci-small --fetchers 2 --parsers 2
+      - name: Verify distributed process-pool parsing and its SQL export
+        env:
+          COMPOSE_PROJECT_NAME: elasticcrawler
+        run: .venv/bin/python scripts/p2.py --profile configs/small.toml --run-id ci-process --parser-mode process --fetchers 1 --parsers 1
       - name: Show service logs on failure
         if: failure()
         run: make logs

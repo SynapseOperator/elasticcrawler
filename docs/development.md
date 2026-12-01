@@ -8,6 +8,7 @@ make up
 make smoke
 make logs
 make test
+make test-p2
 make lint
 make format
 make truth
@@ -28,15 +29,19 @@ In Windows PowerShell use `py -3.12 scripts/dev.py setup` and replace `setup` wi
 | SimWeb | Loopback port 8080 by default, virtual-host HTTP on port 80 inside Compose | Deterministically generated from the read-only TOML configuration |
 | Redis | Project network only, port 6379 | AOF in the project Redis volume |
 | PostgreSQL | Project network only, port 5432 | Project PostgreSQL volume |
+| Fetcher / Parser | Independent replicas on the project network | Per-process bounded batches, persistent deliveries and results in the shared stores |
+| Controller | One-shot CLI on the project network | Run configuration in SQL, progress in Redis, local export under `artifacts/runs/<run_id>/` |
 
 All three infrastructure services start independently. The optional `crawler` Compose profile runs a one-shot job. Its runtime dependencies are pinned in `requirements-runtime.lock`. To exercise only the crawl path, start SimWeb with `docker compose up -d --wait simweb`. The crawler uses the project network and local files. `up` builds the image and waits for health. `smoke` checks a real HTTP response, container DNS, Redis Streams/Bloom command availability and a PostgreSQL query. Local service names and aliases are supplied by [Compose networking](https://docs.docker.com/compose/how-tos/networking/).
 
 Run `docker compose ps` for current state and `docker compose config --quiet` to validate interpolation without printing the password. `make logs` shows a bounded snapshot; `docker compose logs -f simweb` follows service messages. `make down` removes the project containers and network while retaining data. **An explicit `docker compose down --volumes` deletes the project's persisted databases.** Use it only for an intentional reset. PostgreSQL reads its initial password when creating a fresh database. Keep the local environment file with its volume.
 
-See the [P1 crawler guide](crawler.md) for CLI options, fresh run directories, fault trials and standalone scoring.
+P1 reads real HTTP and uses local result files. P2 uses the same HTTP and parser implementations with independent processes and durable shared state. Use the project Python interpreter for `scripts/p2.py` after setup. Select a profile and replica counts for each trial. The runner applies versioned migrations and takes the SQL export after the run closes. [P1 crawler guide](crawler.md) · [P2 operator guide](distributed.md)
 
 ## Quality and evidence
 
-`make lint` checks Ruff rules and formatting. `make test` writes JUnit and coverage XML under `artifacts/tests/`. `make truth` exports and traverses the small profile. Use the [formal validation procedure](simweb.md) for 160,000 pages. Keep the generated files and screenshots local.
+`make lint` checks Ruff rules and formatting. `make test` starts Redis and PostgreSQL and runs the whole suite in the Compose integration container. `make test-p2` runs the distributed checks alone. Both write JUnit and coverage XML under `artifacts/tests/`, with P2-only reports in the `p2/` subdirectory. Delivery tests exercise lost replies, transaction rollback and pending-message replay. The regular workflow also runs a small distributed crawl and offline reconciliation. The required GitHub check is named `P0 checks`.
+
+`make truth` exports and traverses the small profile. For a formal distributed trial, select `configs/formal.toml` in the runner. The SimWeb graph verifier and distributed acceptance run test different paths. The first traverses exported edges. The second fetches HTML and checks the PostgreSQL export against the entire oracle. Keep generated data and screenshots local. [SimWeb validation](simweb.md) · [Distributed evidence](distributed.md#reading-the-evidence)
 
 Before publishing, stage the intended files, inspect `git diff --cached`, then run `python scripts/check_public.py`. It scans indexed filenames and contents for common credential signatures and restricted files. Also review new files manually for private material. CI repeats the check with read-only repository permissions.

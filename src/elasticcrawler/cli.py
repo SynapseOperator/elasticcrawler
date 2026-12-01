@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import socket
+import sys
 import tomllib
 import uuid
 from pathlib import Path
@@ -12,8 +13,13 @@ from .reconcile import reconcile
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["distributed"]:
+        from .distributed.__main__ import main as distributed
+
+        return distributed(sys.argv[2:])
     parser = argparse.ArgumentParser(prog="elasticcrawler")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("distributed", help="manage Redis/SQL runs and workers")
     job = commands.add_parser("crawl", help="discover pages on the self-hosted SimWeb endpoint")
     job.add_argument("--seed", action="append", help="repeat to add another seed")
     job.add_argument(

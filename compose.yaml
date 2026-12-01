@@ -1,5 +1,48 @@
 name: elasticcrawler
+x-distributed: &distributed
+  build:
+    context: .
+    target: crawler
+  image: ${COMPOSE_PROJECT_NAME:-elasticcrawler}-p2
+  profiles: ["distributed"]
+  environment: &data-environment
+    PGHOST: postgres
+    PGDATABASE: elasticcrawler
+    PGUSER: elasticcrawler
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Run make setup}
+    EC_REDIS_URL: redis://redis:6379/0
+    EC_RUN_ID: ${EC_RUN_ID:-}
+  entrypoint: ["python", "-m", "elasticcrawler.distributed"]
+
 services:
+  controller:
+    <<: *distributed
+    volumes:
+      - ./artifacts/runs:/app/artifacts/runs
+      - ./configs:/app/configs:ro
+
+  fetcher:
+    <<: *distributed
+    command: ["fetch-worker"]
+
+  parser:
+    <<: *distributed
+    command: ["parse-worker"]
+
+  integration:
+    profiles: ["test"]
+    build:
+      context: .
+      target: integration
+    environment: *data-environment
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./scripts:/app/scripts:ro
+      - ./configs:/app/configs:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./artifacts/tests:/app/artifacts/tests
+    command: ["-m", "pytest", "-q", "tests/p2"]
   simweb:
     build: .
     command: ["serve", "--config", "${SIMWEB_CONFIG:-configs/small.toml}", "--bind", "0.0.0.0", "--port", "80"]
@@ -70,7 +113,7 @@ services:
 
   redis:
     image: redis:8.4.8-trixie@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis-data:/data
     healthcheck:

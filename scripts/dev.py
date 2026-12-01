@@ -1,4 +1,4 @@
-"""Local P0 commands, shared by Make, Windows and CI."""
+"""Project commands shared by Make, Windows and CI."""
 
 import argparse
 import http.client
@@ -17,6 +17,42 @@ COMPOSE = ["docker", "compose"]
 
 def run(*args: str | Path) -> None:
     subprocess.run(args, check=True)
+
+
+def run_tests(p2_only: bool) -> None:
+    directory = Path("artifacts/tests")
+    if p2_only:
+        directory /= "p2"
+    directory.mkdir(parents=True, exist_ok=True)
+    # The Linux runner must own the reports written into its bind mount.
+    user = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name == "posix" else []
+    run(*COMPOSE, "up", "--detach", "--wait", "redis", "postgres")
+    run(*COMPOSE, "build", "integration")
+    coverage = [
+        *COMPOSE,
+        "run",
+        "--rm",
+        "--no-deps",
+        *user,
+        "-e",
+        f"COVERAGE_FILE=/app/{directory.as_posix()}/.coverage",
+        "integration",
+        "-m",
+        "coverage",
+    ]
+    run(
+        *coverage,
+        "run",
+        "-m",
+        "pytest",
+        "-q",
+        "-o",
+        "cache_dir=/tmp/pytest-cache",
+        f"--junitxml={directory.as_posix()}/junit.xml",
+        "tests/p2" if p2_only else "tests",
+    )
+    run(*coverage, "report", "--show-missing")
+    run(*coverage, "xml", "-o", f"{directory.as_posix()}/coverage.xml")
 
 
 def setup() -> None:
@@ -88,7 +124,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices="setup up down logs test lint format truth smoke crawl reconcile bench-parser".split(),
+        choices="setup up down logs test test-p2 lint format truth smoke crawl reconcile bench-parser".split(),
     )
     parser.add_argument("--parser-mode", choices=("thread", "process"), default="thread")
     parser.add_argument(
@@ -114,20 +150,8 @@ def main() -> None:
             run(PYTHON, "-m", "ruff", "format", "--check", ".")
         case "format":
             run(PYTHON, "-m", "ruff", "format", ".")
-        case "test":
-            Path("artifacts/tests").mkdir(parents=True, exist_ok=True)
-            run(
-                PYTHON,
-                "-m",
-                "coverage",
-                "run",
-                "-m",
-                "pytest",
-                "-q",
-                "--junitxml=artifacts/tests/junit.xml",
-            )
-            run(PYTHON, "-m", "coverage", "report", "--show-missing")
-            run(PYTHON, "-m", "coverage", "xml", "-o", "artifacts/tests/coverage.xml")
+        case "test" | "test-p2":
+            run_tests(p2_only=command == "test-p2")
         case "crawl":
             root = Path("artifacts/runs")
             target = args.output or root / uuid.uuid4().hex
