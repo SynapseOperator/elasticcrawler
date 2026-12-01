@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ElasticCrawler · Operations</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-icon">◆</span>
+          <div>
+            <strong>ElasticCrawler</strong><small>OPERATIONS CONSOLE</small>
+          </div>
+        </div>
+        <div class="nav-label">MONITOR</div>
+        <nav aria-label="Main navigation">
+          <a href="#overview" data-page="overview"><span>◫</span> Overview</a
+          ><a href="#workers" data-page="workers"><span>◉</span> Workers</a
+          ><a href="#partitions" data-page="partitions"
+            ><span>▦</span> Partitions</a
+          ><a href="#recovery" data-page="recovery"><span>↻</span> Recovery</a
+          ><a href="#runs" data-page="runs"
+            ><span>▤</span> Runs & reconciliation</a
+          >
+        </nav>
+        <div class="sidebar-bottom">
+          <span class="signal"></span>
+          <div>
+            <strong>READ-ONLY OBSERVER</strong
+            ><small>Live cluster telemetry</small>
+          </div>
+        </div>
+      </aside>
+      <main>
+        <header class="topbar">
+          <div>
+            <span class="eyebrow">ELASTICCRAWLER /</span>
+            <span id="breadcrumb">OVERVIEW</span>
+          </div>
+          <div class="top-actions">
+            <span id="freshness" class="freshness">Waiting for data</span
+            ><button id="pause" class="button subtle" type="button">
+              Ⅱ &nbsp; Pause refresh</button
+            ><button id="refresh" class="button" type="button">
+              ↻ &nbsp; Refresh
+            </button>
+          </div>
+        </header>
+        <div class="content">
+          <div id="error" class="error" role="alert" hidden></div>
+          <div id="view"></div>
+        </div>
+      </main>
+    </div>
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>

@@ -49,6 +49,7 @@ services:
     build: .
     environment:
       EC_OBSERVE_RUN: ${EC_OBSERVE_RUN:-}
+      EC_OBSERVATION_PORT: ${EC_OBSERVATION_PORT:-}
     command: ["serve", "--config", "${SIMWEB_CONFIG:-configs/small.toml}", "--bind", "0.0.0.0", "--port", "80"]
     ports:
       - "127.0.0.1:${SIMWEB_PORT:-8080}:80"
@@ -140,6 +141,82 @@ services:
       timeout: 3s
       retries: 20
 
+  observer:
+    profiles: ["observability"]
+    build:
+      context: .
+      target: crawler
+    entrypoint: ["python", "-m", "elasticcrawler.observer"]
+    read_only: true
+    environment:
+      EC_RUN_ID: ${EC_RUN_ID:-}
+      EC_REDIS_URL: redis://ec_observer@redis:6379/0
+      EC_REDIS_PASSWORD: ${EC_OBSERVER_PASSWORD:-}
+      PGHOST: postgres
+      PGDATABASE: elasticcrawler
+      PGUSER: ec_observer
+      PGPASSWORD: ${EC_OBSERVER_PASSWORD:-}
+      PGOPTIONS: "-c default_transaction_read_only=on -c statement_timeout=2500"
+      EC_SAMPLE_SECONDS: ${EC_SAMPLE_SECONDS:-3}
+      EC_SQL_SECONDS: ${EC_SQL_SECONDS:-10}
+      EC_SIMWEB_OBSERVATIONS_URL: http://simweb:9108/observations
+      EC_GRAFANA_URL: ${EC_GRAFANA_URL:-http://127.0.0.1:13000}
+      EC_RUNS_DIR: /app/artifacts/runs
+    ports:
+      - "127.0.0.1:${OBSERVER_PORT:-18081}:8080"
+    volumes:
+      - ./artifacts/runs:/app/artifacts/runs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz',timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    volumes:
+      - prometheus-data:/prometheus
+      - ./deploy/observability/prometheus:/etc/prometheus:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-19090}:9090"
+    healthcheck:
+      test: ["CMD", "promtool", "check", "ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${EC_GRAFANA_PASSWORD:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/elasticcrawler/dashboards/overview.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 3s
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/etc/elasticcrawler/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-13000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
 volumes:
   redis-data:
   postgres-data:
+  prometheus-data:
+  grafana-data:

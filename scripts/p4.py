@@ -9,7 +9,6 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from urllib.request import urlopen
 
 import psutil
 from p4_evidence import PROBE, recovery_report, save
@@ -45,6 +44,16 @@ def main():
     cli.add_argument("--after", type=int, default=0, help="minimum successful pages before arming")
     cli.add_argument("--target", help="explicit session ID, node ID or container hostname")
     cli.add_argument(
+        "--observe-watermark",
+        action="store_true",
+        help="hold the real Parser pause for multiple scrapes after reaching high water",
+    )
+    cli.add_argument(
+        "--gate-consecutive",
+        action="store_true",
+        help="synchronize both kills with actual unacknowledged deliveries",
+    )
+    cli.add_argument(
         "--stage",
         choices=("before_sql", "after_sql", "partial_admit", "after_mark"),
         default="after_sql",
@@ -59,6 +68,8 @@ def main():
         cli.error("use a run slug and a dedicated elasticcrawler-p4-* Compose project")
     if min(args.fetchers, args.parsers) < 2 or args.after < 0 or args.timeout < 1:
         cli.error("at least two replicas of both roles and a positive timeout are required")
+    if args.observe_watermark and args.scenario != "backpressure":
+        cli.error("--observe-watermark requires the backpressure scenario")
     profile = args.profile.resolve().relative_to(Path("configs").resolve())
     profile = (Path("configs") / profile).as_posix()
     if args.scenario == "formal" and profile != "configs/formal.toml":
@@ -149,6 +160,7 @@ def main():
         str(high),
         "--low-water",
         str(low),
+        *(["--member-ttl-ms", "30000"] if args.observe_watermark else []),
     )
     prefix = f"ec:{{{run}}}"
 
@@ -211,6 +223,10 @@ def main():
         "outbox": args.stage,
     }
     stage = stages.get(args.scenario) if not args.target else None
+    if args.gate_consecutive:
+        if args.scenario != "consecutive":
+            cli.error("--gate-consecutive requires the consecutive scenario")
+        stage = "fetch_received"
     armed = False
 
     def arm():
@@ -415,9 +431,12 @@ def main():
                 elif phase == 1:
                     # Leave time for every live Fetcher to observe the high watermark.
                     if not resume_after and state["pages_backlog"] >= high:
-                        resume_after = at + 700
+                        resume_after = at + (9000 if args.observe_watermark else 700)
                     # Always restore healthy sessions before their membership TTL.
-                    if (resume_after and at >= resume_after) or at - faults[0]["at_ms"] >= 4500:
+                    pause_limit = 18000 if args.observe_watermark else 4500
+                    if (resume_after and at >= resume_after) or at - faults[0][
+                        "at_ms"
+                    ] >= pause_limit:
                         for cid in sorted(paused):
                             signal(cid, "parser", "unpause")
                         paused.clear()
@@ -439,6 +458,9 @@ def main():
                         paused.remove(cid)
                         event("old-process-resumed", at, container=cid, role=active_event["role"])
                     active_event = None
+                    if args.gate_consecutive and phase == 1:
+                        stage = "received"
+                        armed = False
             elif phase < len(trial_roles):
                 role = trial_roles[phase]
                 hit = state.get("hit")
@@ -518,11 +540,17 @@ def main():
     ownership = events("ownership_events")
     save(evidence / "recovery-events.json", clocked)
     save(evidence / "recovery.json", recovery_report(faults, clocked, ownership, samples))
-    address = compose("port", "simweb", "80")
-    if not address.startswith("127.0.0.1:"):
-        raise ValueError("observation endpoint must use loopback")
-    with urlopen("http://" + address + "/__observations", timeout=5) as response:
-        observed = json.load(response)
+    observed = json.loads(
+        compose(
+            "exec",
+            "-T",
+            "simweb",
+            "python",
+            "-c",
+            "from urllib.request import urlopen; "
+            "print(urlopen('http://127.0.0.1/__observations', timeout=5).read().decode())",
+        )
+    )
     save(evidence / "physical-http.json", observed)
     truth = args.truth
     if truth is None:

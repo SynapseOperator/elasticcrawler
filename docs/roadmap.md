@@ -7,7 +7,7 @@
 | P2 | Independent Redis Streams consumers, atomic URL admission, PostgreSQL results and transactional outbox | Multi-replica real HTTP discovery, A–H replay tests and independent comparison of the SQL export with the complete formal corpus |
 | P3 | 64 Host partitions, consistent hashing, live membership and fenced leases | Live join and drain, expired-owner refusal, complete SQL export comparison, measured migration versus modulo |
 | P4 | Automatic Frontier and Pages recovery, Parser sessions, outbox inspection and fault-aware closure | Real Worker kills, pause/resume, Coordinator restart and complete reconciliation. [Operator guide and evidence](fault-recovery.md) |
-| P5 | Run control, metrics and dashboards | A run can be inspected from seed admission through completion |
+| P5 | Read-only console, Prometheus and five provisioned Grafana dashboards | Inspect seeded work, partition handoff, real Worker failures, backlog and scored SQL exports. [Reproduce the monitoring trials](demo.md) |
 | P6 | Kubernetes workloads and KEDA | Scale-out and graceful scale-in with pending work |
 | P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
 | P8 | Consolidation, technical report and demonstration | Independent reproduction from a clean checkout |

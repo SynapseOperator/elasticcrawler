@@ -62,6 +62,11 @@ jobs:
         run: |
           .venv/bin/python scripts/p4.py --project elasticcrawler-p4-ci --scenario fetcher-kill --profile configs/small.toml --fetchers 2 --parsers 2 --run-id ci-fetch-recovery --timeout 180
           .venv/bin/python scripts/p4.py --project elasticcrawler-p4-ci --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2 --run-id ci-parse-recovery --timeout 180
+      - name: Scrape and reconcile a monitored 64-partition crawl with automatic recovery
+        run: |
+          .venv/bin/python scripts/p5.py --project elasticcrawler-p4-p5-ci --run-id ci-observed --profile configs/small.toml --rate 4
+          test -s artifacts/p5/ci-observed/range.json
+          test -s artifacts/p5/ci-observed/smoke.json
       - name: Show service logs on failure
         if: failure()
         run: make logs

@@ -46,6 +46,8 @@ def main(*, partitioned: bool = False) -> int:
     cli.add_argument("--prefetch", type=int, default=8)
     cli.add_argument("--truth", type=Path, help="existing oracle for post-export scoring")
     if partitioned:
+        cli.add_argument("--automatic-recovery", action="store_true")
+        cli.add_argument("--rate", type=float, default=30)
         cli.add_argument("--scale-to", type=int, help="resize the live fetcher service once")
         cli.add_argument(
             "--scale-after", type=int, default=50, help="minimum completed pages before resizing"
@@ -115,6 +117,8 @@ def main(*, partitioned: bool = False) -> int:
         "--partitions",
         "64" if partitioned else "1",
         *(["--virtual-nodes", str(args.virtual_nodes)] if partitioned else []),
+        *(["--rate", str(args.rate)] if partitioned else []),
+        *(["--automatic-recovery"] if partitioned and args.automatic_recovery else []),
         "--parser-mode",
         args.parser_mode,
         "--concurrency",
@@ -196,12 +200,13 @@ def main(*, partitioned: bool = False) -> int:
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
-                    check=True,
+                    check=False,
                 )
                 sample = {
                     "time": time.time(),
                     "host_available_bytes": psutil.virtual_memory().available,
                     "containers": [json.loads(s) for s in stats.stdout.splitlines() if s],
+                    "docker_stats_exit": stats.returncode,
                 }
                 log.write(json.dumps(sample) + "\n")
                 rows = compose("ps", "-a", "--format", "json", "fetcher", "parser", capture=True)

@@ -1,0 +1,10 @@
+# Medium corpus with a fixed delay to make live ownership changes visible.
+seed = 20261130
+sites = 16
+pages = 2400
+min_links = 10
+max_links = 30
+internal_ratio = 0.8
+delay_ms = 180
+faults = false
+timeout_ms = 1000

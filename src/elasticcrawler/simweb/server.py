@@ -32,6 +32,37 @@ class SiteServer(ThreadingHTTPServer):
         )
         super().__init__(address, SiteHandler)
 
+    def observations(self) -> dict:
+        with self.counter_lock:
+            unique = len(self.seen_urls)
+            return dict(
+                run_id=self.observed_run,
+                **self.counts,
+                unique_page_urls=unique,
+                duplicate_page_requests=self.counts["page_requests"] - unique,
+            )
+
+
+def observation_server(site: SiteServer, address: tuple[str, int]) -> ThreadingHTTPServer:
+    """Serve only the aggregate counters on the private Compose listener."""
+
+    class Counters(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/observations" or not site.observed_run:
+                self.send_error(404)
+                return
+            body = json.dumps(site.observations()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            logger.debug(format, *args)
+
+    return ThreadingHTTPServer(address, Counters)
+
 
 def create_server(config: Config, address: tuple[str, int]) -> SiteServer:
     return SiteServer(config, address)
@@ -57,16 +88,9 @@ class SiteHandler(BaseHTTPRequestHandler):
             self.path == "/__observations"
             and server.observed_run
             and host in {"127.0.0.1", "localhost"}
+            and self.client_address[0] == "127.0.0.1"
         ):
-            with server.counter_lock:
-                unique = len(server.seen_urls)
-                report = dict(
-                    run_id=server.observed_run,
-                    **server.counts,
-                    unique_page_urls=unique,
-                    duplicate_page_requests=server.counts["page_requests"] - unique,
-                )
-            self.reply(200, json.dumps(report).encode(), "application/json")
+            self.reply(200, json.dumps(server.observations()).encode(), "application/json")
             return
         if sep and (not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535):
             self.reply(400, b"invalid port\n")

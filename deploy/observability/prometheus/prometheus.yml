@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 3s
+  scrape_timeout: 2s
+  evaluation_interval: 15s
+
+storage:
+  tsdb:
+    retention:
+      time: 7d
+      size: 1GB
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: elasticcrawler
+    static_configs:
+      - targets: ["observer:8080"]
+  - job_name: prometheus
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["localhost:9090"]

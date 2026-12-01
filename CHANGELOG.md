@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — P4
+## Unreleased — P5
+
+- Added a read-only Observer with source freshness, bounded event queries, Worker and lease details, a 64-partition console and access to independently scored runs.
+- Added optional Compose services for Prometheus and Grafana, five provisioned dashboards, alert rules and a runner for monitored crawls, live resizing, Worker faults and monitoring outages.
+- Added a private SimWeb listener for aggregate arrival counts. The diagnostic route on the corpus listener now also checks the loopback peer. Worker checkpoints expose sampled RSS, in-flight work and actual parser timings.
+
+## P4
 
 - Recover pending Frontier and Pages deliveries automatically after session or lease loss. Parser sessions fence derived admission and final acknowledgement while committed SQL outcomes remain immutable.
 - Check recovery bindings and unpublished outbox delivery paths during global completion detection. Resume an interrupted Coordinator on the same run.
