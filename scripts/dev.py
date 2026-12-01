@@ -124,7 +124,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices="setup up down logs test test-p2 test-p3 lint format truth smoke crawl crawl-p3 reconcile bench-parser hash-study".split(),
+        choices=(
+            "setup up down logs test test-p2 test-p3 lint format truth smoke crawl crawl-p3 "
+            "reconcile bench-parser hash-study observe-up observe-down observe-smoke"
+        ).split(),
     )
     parser.add_argument("--parser-mode", choices=("thread", "process"), default="thread")
     parser.add_argument(
@@ -137,6 +140,8 @@ def main() -> None:
     match command:
         case "setup":
             setup()
+        case "observe-up" | "observe-down" | "observe-smoke":
+            run(PYTHON, "scripts/observe.py", command.removeprefix("observe-"))
         case "up":
             run(*COMPOSE, "up", "--build", "--detach", "--wait", "--wait-timeout", "120")
         case "down":

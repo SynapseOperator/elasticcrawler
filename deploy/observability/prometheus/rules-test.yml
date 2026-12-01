@@ -1,0 +1,75 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'elasticcrawler_worker_members{run_id="open",role="parser",state="active"}'
+        values: '0+0x12'
+      - series: 'elasticcrawler_run_status{run_id="open",status="running"}'
+        values: '1+0x12'
+      - series: 'elasticcrawler_run_outstanding_tasks{run_id="open"}'
+        values: '7+0x12'
+      - series: 'elasticcrawler_worker_members{run_id="done",role="parser",state="active"}'
+        values: '0+0x12'
+      - series: 'elasticcrawler_run_status{run_id="done",status="running"}'
+        values: '0+0x12'
+      - series: 'elasticcrawler_run_outstanding_tasks{run_id="done"}'
+        values: '0+0x12'
+      - series: 'elasticcrawler_outbox_oldest_seconds{run_id="done"}'
+        values: '120+0x12'
+      - series: 'elasticcrawler_outbox_oldest_seconds{run_id="open"}'
+        values: '120+0x12'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: RunningWithoutWorkers
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: RunningWithoutWorkers
+        exp_alerts:
+          - exp_labels: {run_id: open, role: parser, state: active, severity: warning}
+            exp_annotations: {summary: "Open work has no active parser"}
+      - eval_time: 2m
+        alertname: OutboxPublicationDelayed
+        exp_alerts:
+          - exp_labels: {run_id: open, severity: warning}
+            exp_annotations: {summary: "An unpublished SQL intent is older than one minute"}
+  - interval: 15s
+    input_series:
+      - series: 'up{job="elasticcrawler"}'
+        values: '0+0x24'
+      - series: 'elasticcrawler_source_up{source="redis"}'
+        values: '0+0x24'
+      - series: 'elasticcrawler_source_up{source="simweb"}'
+        values: '0+0x24'
+      - series: 'elasticcrawler_pages_backlog{run_id="open"}'
+        values: '128+0x24'
+      - series: 'elasticcrawler_pages_watermark_tasks{run_id="open",bound="low"}'
+        values: '32+0x24'
+      - series: 'elasticcrawler_run_succeeded_tasks_total{run_id="open"}'
+        values: '80+0x24'
+      - series: 'elasticcrawler_run_status{run_id="open",status="running"}'
+        values: '1+0x24'
+      - series: 'elasticcrawler_pages_backlog{run_id="cancelled"}'
+        values: '128+0x24'
+      - series: 'elasticcrawler_pages_watermark_tasks{run_id="cancelled",bound="low"}'
+        values: '32+0x24'
+      - series: 'elasticcrawler_run_succeeded_tasks_total{run_id="cancelled"}'
+        values: '80+0x24'
+      - series: 'elasticcrawler_run_status{run_id="cancelled",status="running"}'
+        values: '0+0x24'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ObserverScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {job: elasticcrawler, severity: warning}
+            exp_annotations: {summary: "Prometheus cannot scrape the Observer"}
+      - eval_time: 5m
+        alertname: AuthorityCollectionUnavailable
+        exp_alerts:
+          - exp_labels: {source: redis, severity: warning}
+            exp_annotations: {summary: "Observer has lost access to redis"}
+      - eval_time: 5m
+        alertname: PagesBacklogStalled
+        exp_alerts:
+          - exp_labels: {run_id: open, severity: warning}
+            exp_annotations: {summary: "Pages backlog is elevated without successful completions"}

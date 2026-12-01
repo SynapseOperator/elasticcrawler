@@ -79,6 +79,7 @@ async def partition_worker(
             requested=tuple(requested),
             effective=tuple(effective),
             initial_page_gets=node.metrics["initial_page_gets"] + len(requested),
+            in_flight=len(pending),
             **fetcher.metrics,
         )
         requested.clear()

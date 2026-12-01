@@ -56,8 +56,9 @@ class Worker:
         **metrics,
     ) -> None:
         self.metrics.update(metrics, status=status, sampled_at=time())
+        self.metrics["rss_bytes"] = self.process.memory_info().rss
         self.metrics["peak_parent_rss_bytes"] = max(
-            self.metrics["peak_parent_rss_bytes"], self.process.memory_info().rss
+            self.metrics["peak_parent_rss_bytes"], self.metrics["rss_bytes"]
         )
         # Publishing one absolute sample and its successful response URLs is replay-safe.
         with self.streams.client.pipeline(transaction=True) as pipe:
@@ -157,6 +158,7 @@ async def process_page(
     *,
     epoch: int | None = None,
     armed: str = "",
+    metrics: dict | None = None,
 ) -> bool:
     """Resume from the committed SQL decision, including after uncertain COMMIT."""
     if armed == "received":
@@ -169,6 +171,9 @@ async def process_page(
                 page.requested_url, page.effective_url, page.status, page.content_type, page.body
             )
             parsed = await asyncio.get_running_loop().run_in_executor(pool, parse_page, data)
+            if metrics is not None:
+                metrics["parse_calls"] += 1
+                metrics["parse_seconds"] += parsed.parse_seconds
         if armed == "before_sql":
             await checkpoint(streams, armed, consumer, page.task_id, mid)
         committed = await asyncio.to_thread(storage.persist, page, parsed, consumer)
@@ -221,7 +226,15 @@ async def _session_parser(
     if signal_handler:
         loop.add_signal_handler(signal.SIGTERM, stop.set)
     transient = (RedisConnectionError, RedisTimeoutError, OperationalError)
-    node.metrics.update(node_id=name, session_id=session, interrupted_deliveries=0)
+    node.metrics.update(
+        node_id=name,
+        session_id=session,
+        interrupted_deliveries=0,
+        in_flight=0,
+        batch_body_bytes=0,
+        parse_calls=0,
+        parse_seconds=0.0,
+    )
 
     async def consume():
         while not stop.is_set():
@@ -240,13 +253,25 @@ async def _session_parser(
             node.metrics["replays"] += replayed
             node.metrics["deliveries"] += len(batch)
             node.metrics["peak_batch"] = max(node.metrics["peak_batch"], len(batch))
+            node.metrics["in_flight"] = len(batch)
+            node.metrics["batch_body_bytes"] = sum(len(page.body) for _, page, _ in batch)
             node.metrics["peak_batch_body_bytes"] = max(
-                node.metrics["peak_batch_body_bytes"], sum(len(page.body) for _, page, _ in batch)
+                node.metrics["peak_batch_body_bytes"], node.metrics["batch_body_bytes"]
             )
             armed = (streams.client.get(streams.prefix + ":fault:arm") or b"").decode()
             outcomes = await asyncio.gather(
                 *(
-                    process_page(streams, db, mid, page, session, pool, epoch=epoch, armed=armed)
+                    process_page(
+                        streams,
+                        db,
+                        mid,
+                        page,
+                        session,
+                        pool,
+                        epoch=epoch,
+                        armed=armed,
+                        metrics=node.metrics,
+                    )
                     for mid, page, epoch in batch
                 ),
                 return_exceptions=True,
@@ -258,6 +283,7 @@ async def _session_parser(
                     raise outcome
                 else:
                     node.metrics["completed"] += outcome
+            node.metrics.update(in_flight=0, batch_body_bytes=0)
             node.record("running")
 
     data = asyncio.create_task(consume())
@@ -265,6 +291,8 @@ async def _session_parser(
         while not data.done():
             if not auth.heartbeat(name, session):
                 break
+            if node.metrics["in_flight"]:
+                node.record("running")
             if stop.is_set():
                 auth.drain(name, session, drain_ms)
             await asyncio.wait({data}, timeout=min(heartbeat_ms, drain_ms) / 1000)

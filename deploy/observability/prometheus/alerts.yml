@@ -1,0 +1,41 @@
+groups:
+  - name: elasticcrawler
+    rules:
+      - alert: ObserverScrapeUnavailable
+        expr: up{job="elasticcrawler"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Prometheus cannot scrape the Observer"
+      - alert: AuthorityCollectionUnavailable
+        expr: elasticcrawler_source_up{source=~"redis|postgres"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Observer has lost access to {{ $labels.source }}"
+      - alert: RunningWithoutWorkers
+        expr: |
+          (elasticcrawler_worker_members{state="active"} == 0)
+          and on (run_id) (elasticcrawler_run_status{status="running"} == 1)
+          and on (run_id) (elasticcrawler_run_outstanding_tasks > 0)
+        for: 45s
+        labels: {severity: warning}
+        annotations:
+          summary: "Open work has no active {{ $labels.role }}"
+      - alert: PagesBacklogStalled
+        expr: |
+          (elasticcrawler_pages_backlog > on (run_id) elasticcrawler_pages_watermark_tasks{bound="low"})
+          and on (run_id) (increase(elasticcrawler_run_succeeded_tasks_total[2m]) == 0)
+          and on (run_id) (elasticcrawler_run_status{status="running"} == 1)
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Pages backlog is elevated without successful completions"
+      - alert: OutboxPublicationDelayed
+        expr: |
+          (elasticcrawler_outbox_oldest_seconds > 60)
+          and on (run_id) (elasticcrawler_run_status{status="running"} == 1)
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "An unpublished SQL intent is older than one minute"

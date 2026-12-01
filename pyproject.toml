@@ -9,7 +9,7 @@ description = "Redis Streams crawler, PostgreSQL result store and deterministic 
 requires-python = ">=3.12,<3.13"
 license = "MIT"
 readme = "README.md"
-dependencies = ["aiohttp==3.14.5", "idna==3.20", "lxml==6.2.1", "Protego==0.7.0", "psutil==7.2.2", "yarl==1.25.1", "redis==8.2.0", "psycopg[binary]==3.3.9", "psycopg-pool==3.3.3"]
+dependencies = ["aiohttp==3.14.5", "idna==3.20", "lxml==6.2.1", "Protego==0.7.0", "psutil==7.2.2", "yarl==1.25.1", "redis==8.2.0", "psycopg[binary]==3.3.9", "psycopg-pool==3.3.3", "prometheus-client==0.26.0"]
 
 [project.scripts]
 elasticcrawler = "elasticcrawler.cli:main"
@@ -37,3 +37,4 @@ select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.setuptools.package-data]
 "elasticcrawler.distributed" = ["*.lua", "migrations/*.sql"]
+"elasticcrawler.observer" = ["static/*"]

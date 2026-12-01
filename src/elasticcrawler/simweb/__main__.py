@@ -2,11 +2,14 @@
 
 import argparse
 import logging
+import os
+from contextlib import ExitStack
 from dataclasses import replace
+from threading import Thread
 
 from . import audit
 from .model import Config
-from .server import create_server
+from .server import create_server, observation_server
 
 
 def serve(args: argparse.Namespace) -> None:
@@ -14,7 +17,14 @@ def serve(args: argparse.Namespace) -> None:
     if args.faults:
         config = replace(config, faults=True)
     logging.basicConfig(level=args.log_level, format="%(levelname)s %(name)s %(message)s")
-    with create_server(config, (args.bind, args.port)) as server:
+    with ExitStack() as stack:
+        server = stack.enter_context(create_server(config, (args.bind, args.port)))
+        if port := os.environ.get("EC_OBSERVATION_PORT"):
+            listener = stack.enter_context(observation_server(server, (args.bind, int(port))))
+            thread = Thread(target=listener.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(listener.shutdown)
         logging.getLogger(__name__).info(
             "serving %d pages on %d sites at %s:%d",
             config.pages,

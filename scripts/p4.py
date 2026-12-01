@@ -9,7 +9,6 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from urllib.request import urlopen
 
 import psutil
 from p4_evidence import PROBE, recovery_report, save
@@ -44,6 +43,11 @@ def main():
     cli.add_argument("--seed", type=int, default=731)
     cli.add_argument("--after", type=int, default=0, help="minimum successful pages before arming")
     cli.add_argument("--target", help="explicit session ID, node ID or container hostname")
+    cli.add_argument(
+        "--gate-consecutive",
+        action="store_true",
+        help="synchronize both kills with actual unacknowledged deliveries",
+    )
     cli.add_argument(
         "--stage",
         choices=("before_sql", "after_sql", "partial_admit", "after_mark"),
@@ -211,6 +215,10 @@ def main():
         "outbox": args.stage,
     }
     stage = stages.get(args.scenario) if not args.target else None
+    if args.gate_consecutive:
+        if args.scenario != "consecutive":
+            cli.error("--gate-consecutive requires the consecutive scenario")
+        stage = "fetch_received"
     armed = False
 
     def arm():
@@ -439,6 +447,9 @@ def main():
                         paused.remove(cid)
                         event("old-process-resumed", at, container=cid, role=active_event["role"])
                     active_event = None
+                    if args.gate_consecutive and phase == 1:
+                        stage = "received"
+                        armed = False
             elif phase < len(trial_roles):
                 role = trial_roles[phase]
                 hit = state.get("hit")
@@ -518,11 +529,17 @@ def main():
     ownership = events("ownership_events")
     save(evidence / "recovery-events.json", clocked)
     save(evidence / "recovery.json", recovery_report(faults, clocked, ownership, samples))
-    address = compose("port", "simweb", "80")
-    if not address.startswith("127.0.0.1:"):
-        raise ValueError("observation endpoint must use loopback")
-    with urlopen("http://" + address + "/__observations", timeout=5) as response:
-        observed = json.load(response)
+    observed = json.loads(
+        compose(
+            "exec",
+            "-T",
+            "simweb",
+            "python",
+            "-c",
+            "from urllib.request import urlopen; "
+            "print(urlopen('http://127.0.0.1/__observations', timeout=5).read().decode())",
+        )
+    )
     save(evidence / "physical-http.json", observed)
     truth = args.truth
     if truth is None:
