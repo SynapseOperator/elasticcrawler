@@ -5,8 +5,8 @@
 | P0 | Synthetic HTTP corpus, oracle, development services and CI | Verified graph from seed, reproducible exports, real HTTP samples, healthy Compose services |
 | P1 | Delivered single-node asyncio fetcher with bounded I/O, thread-pool parser and optional process pool | Crawl a small SimWeb run through links and compare records, bytes and edges with the oracle |
 | P2 | Independent Redis Streams consumers, atomic URL admission, PostgreSQL results and transactional outbox | Multi-replica real HTTP discovery, A–H replay tests and independent comparison of the SQL export with the complete formal corpus |
-| P3 | Host partitions, consistent hashing, membership and leases | Ownership traces during join, leave and lease expiry |
-| P4 | Reclaim, fencing, backpressure and termination | Crash and pause/resume runs finish with exact coverage and durable derived work |
+| P3 | 64 Host partitions, consistent hashing, live membership and fenced leases | Live join and drain, expired-owner refusal, complete SQL export comparison, measured migration versus modulo |
+| P4 | Automatic pending-task recovery, backpressure and termination across failures | Crash and pause/resume runs finish with exact coverage and durable derived work |
 | P5 | Run control, metrics and dashboards | A run can be inspected from seed admission through completion |
 | P6 | Kubernetes workloads and KEDA | Scale-out and graceful scale-in with pending work |
 | P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
@@ -26,4 +26,4 @@ Only the self-hosted SimWeb target is eligible for load testing. Record configur
 | E6 | Inject seeds and drain the parse queue | Lag, PEL, replica curve and scaling delay |
 | E7 | Exact set versus Bloom configurations | Memory, observed false positives and missed targets |
 
-P0 establishes the target graph. P1 checks HTTP coverage and edge fidelity on the 48-page and 2,400-page profiles. P2 adds a 160,000-page distributed acceptance run and compares every persisted source/destination pair. The small profile remains the routine CI target. P7 repeats experimental conditions to measure variation. [Distributed runs and evidence](distributed.md)
+P0 establishes the target graph. P1 checks HTTP coverage and edge fidelity on the 48-page and 2,400-page profiles. P2 adds a 160,000-page distributed acceptance run and compares every persisted source/destination pair. P3 keeps that scoring protocol and varies Fetcher membership during separate rebalance trials. The small profile remains the routine CI target. P7 repeats experimental conditions to measure variation. [Distributed runs and evidence](distributed.md)

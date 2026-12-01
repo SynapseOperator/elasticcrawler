@@ -1,4 +1,4 @@
-"""Fixed-membership run creation, layer advancement and post-run evidence."""
+"""Run creation, partition coordination, BFS advancement and post-run evidence."""
 
 import hashlib
 import json
@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from .ownership import Ownership
 from .storage import Storage
 from .streams import Streams
 
@@ -24,7 +25,21 @@ def _init_streams(streams: Streams, config: dict, fingerprint: str) -> None:
         max_pages=config["max_pages"],
         per_host_pages=config["per_host_pages"],
         max_url_length=config["max_url_length"],
+        partition_count=config.get("partition_count", 1),
     )
+    if config.get("partition_count", 1) > 1:
+        Ownership(streams).setup(
+            **{
+                name: config[name]
+                for name in (
+                    "partition_count",
+                    "virtual_nodes",
+                    "member_ttl_ms",
+                    "lease_ttl_ms",
+                    "drain_ms",
+                )
+            }
+        )
 
 
 def initialize(db: Storage, streams: Streams, run_id: str, config: dict, revision: str) -> None:
@@ -67,10 +82,29 @@ def wait_run(db: Storage, streams: Streams, run_id: str, directory: Path, interv
     if run["status"] == "initializing":
         raise ValueError("repeat run-create to finish initialization")
     client = streams.client
+    ownership = Ownership(streams) if run["config"].get("partition_count", 1) > 1 else None
     with (directory / "progress.jsonl").open("a", encoding="utf-8", buffering=1) as log:
         report_at = 0.0
         while True:
-            snap = streams.snapshot()
+            if ownership and streams.status() == "running":
+                ownership.coordinate()
+            # Between evidence samples Lua only needs the global counters. The
+            # authoritative layer/close transition checks the streams itself.
+            if ownership and time.monotonic() < report_at:
+                status_raw, sealed, remaining, successes, failures, admitted = client.hmget(
+                    streams.meta,
+                    ["status", "sealed", "outstanding", "succeeded", "failed", "admitted"],
+                )
+                snap = dict(
+                    status=status_raw.decode(),
+                    sealed=bool(int(sealed)),
+                    outstanding=int(remaining),
+                    succeeded=int(successes),
+                    failed=int(failures),
+                    admitted=int(admitted),
+                )
+            else:
+                snap = streams.snapshot()
             if snap["status"] == "running":
                 pending = db.pending_count(run_id)
                 # Once input is sealed, outstanding zero is stable. Validate the other
@@ -93,6 +127,14 @@ def wait_run(db: Storage, streams: Streams, run_id: str, directory: Path, interv
             else:
                 status = snap["status"]
             if time.monotonic() >= report_at or status != "running":
+                if ownership:
+                    snap = streams.snapshot()
+                    control = ownership.snapshot(include_events=False)
+                    snap["generation"] = control["generation"]
+                    snap["active_members"] = control["active_members"]
+                    # The final state export retains the full per-stream detail.
+                    snap.pop("streams", None)
+                    snap.pop("partitions", None)
                 row = {
                     "run_id": run_id,
                     "time": time.time(),
@@ -141,6 +183,8 @@ def export_run(db: Storage, streams: Streams, run_id: str, directory: Path) -> d
         raise ValueError("Redis and SQL terminal run identity or state differ")
     sql = db.stats(run_id)
     state = {"redis": snap, "postgres": sql, "workers": nodes}
+    if run["config"].get("partition_count", 1) > 1:
+        state["ownership"] = Ownership(streams).snapshot()
     fetchers = [n for n in nodes.values() if n["role"] == "fetcher"]
     # Node totals cover only reported HTTP activity. If a process was lost its
     # final incomplete interval cannot be reconstructed from unique database rows.

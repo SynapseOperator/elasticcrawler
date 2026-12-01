@@ -1,4 +1,4 @@
-"""Control one fixed-membership Redis Streams crawl."""
+"""Control local Redis Streams crawls and inspect live partition authority."""
 
 import argparse
 import asyncio
@@ -14,6 +14,8 @@ from redis import Redis
 from ..fetch import FetchOptions
 from ..urls import in_scope, normalize_url
 from .controller import cancel_run, digest, export_run, initialize, wait_run
+from .ownership import Ownership
+from .partition_worker import default_node_id, partition_worker
 from .storage import Storage
 from .streams import Streams
 from .workers import fetch_worker, parse_worker
@@ -46,15 +48,26 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--high-water", type=int, default=256)
     create.add_argument("--low-water", type=int, default=128)
     create.add_argument("--local-faults", action="store_true")
+    create.add_argument("--partitions", type=int, choices=(1, 64), default=64)
+    create.add_argument("--virtual-nodes", type=int, default=128)
+    create.add_argument("--heartbeat-ms", type=int, default=2000)
+    create.add_argument("--member-ttl-ms", type=int, default=10000)
+    create.add_argument("--lease-ttl-ms", type=int, default=15000)
+    create.add_argument("--renew-ms", type=int, default=3000)
+    create.add_argument("--drain-ms", type=int, default=10000)
     for role in ["fetch-worker", "parse-worker"]:
         worker = sub.add_parser(role, parents=[common])
+        if role == "fetch-worker":
+            worker.add_argument("--node-id", default=os.environ.get("EC_NODE_ID"))
         worker.add_argument(
             "--claim-stopped-consumer",
             help="explicit operator assertion that the named old process has stopped",
         )
     sub.add_parser("run-status", parents=[common])
+    for name in ("members", "partitions", "leases", "rebalance-status"):
+        sub.add_parser(name, parents=[common])
     sub.add_parser("run-cancel", parents=[common])
-    wait = sub.add_parser("run-wait", parents=[common])
+    wait = sub.add_parser("run-wait", aliases=["coordinator"], parents=[common])
     wait.add_argument("--interval", type=float, default=0.25)
     for proc in [wait, sub.add_parser("export-run", parents=[common])]:
         proc.add_argument(
@@ -124,6 +137,30 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     },
                 }
+                if args.partitions > 1:
+                    if (
+                        not 1 <= args.virtual_nodes <= 4096
+                        or not 0 < args.heartbeat_ms < args.member_ttl_ms
+                        or not 0 < args.renew_ms < args.lease_ttl_ms
+                        or args.drain_ms < 1
+                    ):
+                        cli.error("invalid virtual-node count or membership and lease intervals")
+                    config.update(
+                        schema_version=2,
+                        partition_count=args.partitions,
+                        partition_algorithm="sha256-64be-v1",
+                        **{
+                            k: getattr(args, k)
+                            for k in (
+                                "virtual_nodes",
+                                "heartbeat_ms",
+                                "member_ttl_ms",
+                                "lease_ttl_ms",
+                                "renew_ms",
+                                "drain_ms",
+                            )
+                        },
+                    )
                 initialize(db, streams, args.run_id, config, args.revision)
                 print(json.dumps({"run_id": args.run_id, "digest": digest(config)}))
                 return 0
@@ -134,6 +171,24 @@ def main(argv: list[str] | None = None) -> int:
             fingerprint = digest(config)
             if fingerprint != run["config_digest"]:
                 cli.error("stored configuration digest mismatch")
+            partitioned = config.get("partition_count", 1) > 1
+            if args.command in {"members", "partitions", "leases", "rebalance-status"}:
+                if not partitioned:
+                    cli.error("partition authority is available on partitioned runs")
+                view = Ownership(streams).snapshot(
+                    include_events=args.command == "rebalance-status"
+                )
+                fields = {
+                    "members": ("active_members", "members"),
+                    "leases": ("leases",),
+                    "partitions": ("desired", "leases"),
+                    "rebalance-status": ("counters", "events"),
+                }[args.command]
+                data = {k: view[k] for k in ("generation", "now_ms", *fields)}
+                if args.command == "partitions":
+                    data["partitions"] = streams.snapshot()["partitions"]
+                print(json.dumps(data, indent=2))
+                return 0
             if args.command in ("fetch-worker", "parse-worker"):
                 if run["status"] != "running":
                     cli.error("worker requires a running SQL run")
@@ -144,14 +199,25 @@ def main(argv: list[str] | None = None) -> int:
                         socket.gethostbyname("simweb"),
                         **config["network"],
                     )
+                    worker = partition_worker if partitioned else fetch_worker
+                    extra = (
+                        {
+                            "node_id": args.node_id or default_node_id(),
+                            "heartbeat_ms": config["heartbeat_ms"],
+                            "renew_ms": config["renew_ms"],
+                        }
+                        if partitioned
+                        else {}
+                    )
                     asyncio.run(
-                        fetch_worker(
+                        worker(
                             streams,
                             fingerprint,
                             network,
                             high_water=config["high_water"],
                             low_water=config["low_water"],
                             old_consumer=args.claim_stopped_consumer,
+                            **extra,
                         )
                     )
                 else:
@@ -180,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"run_id": args.run_id, "status": cancel_run(db, streams, run)}))
                 return 0
             output = args.output or Path("artifacts/runs") / args.run_id
-            if args.command == "run-wait":
+            if args.command in {"run-wait", "coordinator"}:
                 if not math.isfinite(args.interval) or args.interval <= 0:
                     cli.error("poll interval must be finite and positive")
                 return (

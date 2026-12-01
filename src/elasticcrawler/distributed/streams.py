@@ -2,17 +2,26 @@
 
 import re
 from collections.abc import Collection, Sequence
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from redis import Redis
+from redis import Redis, ResponseError
 
 from elasticcrawler.urls import normalize_url
 
 from .contracts import Frontier, Page, task_id
+from .ring import host_partition
 
-SCRIPT = Path(__file__).with_name("state.lua").read_text(encoding="utf-8")
+SCRIPT = "\n".join(
+    Path(__file__).with_name(name).read_text(encoding="utf-8")
+    for name in ("authority.lua", "state.lua")
+)
 GROUPS = {"fetcher": "fetchers", "parser": "parsers"}
+
+
+class LeaseLost(Exception):
+    """This delivery no longer belongs to the publishing session."""
 
 
 class Streams:
@@ -46,10 +55,13 @@ class Streams:
         max_pages: int = 200000,
         per_host_pages: int = 200000,
         max_url_length: int = 4096,
+        partition_count: int = 1,
     ) -> None:
         if not allowed_hosts or len(allowed_hosts) > 2048:
             raise ValueError("expected 1–2048 allowed virtual hosts")
         self._check_policy()
+        if type(partition_count) is not int or not 1 <= partition_count <= 64:
+            raise ValueError("expected 1–64 fixed partitions")
         self._apply(
             "init",
             digest,
@@ -57,7 +69,12 @@ class Streams:
             max_pages,
             per_host_pages,
             max_url_length,
-            *sorted(allowed_hosts),
+            partition_count,
+            *(
+                value
+                for host in sorted(allowed_hosts)
+                for value in (host, host_partition(host, partition_count))
+            ),
         )
 
     def check(self, digest: str) -> None:
@@ -92,24 +109,32 @@ class Streams:
     def seal(self) -> None:
         self._apply("seal")
 
-    def frontier(self, depth: int) -> str:
-        return f"{self.prefix}:frontier:0:{depth}"
+    def frontier(self, depth: int, partition: int = 0) -> str:
+        return f"{self.prefix}:frontier:{partition}:{depth}"
 
     def _stream(self, role: str) -> str:
         if role == "parser":
             return self.pages
         if role != "fetcher":
             raise ValueError("invalid worker role")
-        return self.frontier(int(self.client.hget(self.meta, "depth")))
+        depth, count = self.client.hmget(self.meta, ["depth", "partition_count"])
+        if int(count or 1) != 1:
+            raise ValueError("partitioned frontiers require a lease")
+        return self.frontier(int(depth))
 
-    def _decode(self, role, records):
+    def _decode(self, role, records, stream):
         cls = Frontier if role == "fetcher" else Page
         batch = [(mid.decode(), cls.decode(fields, self.run_id)) for mid, fields in records]
         if batch:
             stage = "F" if role == "fetcher" else "P"
             states = self.client.hmget(self.prefix + ":states", [task.task_id for _, task in batch])
             for (mid, task), recorded in zip(batch, states, strict=True):
-                if recorded != f"{stage}:{task.depth}:{mid}".encode():
+                partition = f"{task.partition}:" if task.schema_version == 2 else ""
+                if recorded != f"{stage}:{task.depth}:{partition}{mid}".encode() or (
+                    role == "fetcher"
+                    and task.schema_version == 2
+                    and task.frontier_stream != stream
+                ):
                     raise ValueError("message does not match the registered task state")
         return batch
 
@@ -119,7 +144,7 @@ class Streams:
             GROUPS[role], consumer, {stream: position}, count=count, block=block_ms or None
         )
         # redis-py returns a list of (stream, records) pairs under its legacy response mode.
-        return self._decode(role, batches[0][1]) if batches else []
+        return self._decode(role, batches[0][1], stream) if batches else []
 
     def read_frontier(self, consumer: str, count: int = 1, block_ms: int = 250):
         return self._read("fetcher", consumer, count, block_ms, ">")
@@ -143,18 +168,93 @@ class Streams:
         records = self.client.xclaim(
             stream, group, new_consumer, 0, [r["message_id"] for r in rows]
         )
-        return self._decode(role, records)
+        return self._decode(role, records, stream)
+
+    def read_owned(
+        self,
+        node: str,
+        session: str,
+        leases: dict[int, int],
+        count: int = 1,
+        *,
+        old_consumer: str | None = None,
+    ) -> list[tuple[str, Frontier]]:
+        """Read in caller's rotating partition order, with one total prefetch budget.
+
+        An explicit old consumer selects only that stopped consumer's pending entries.
+        Each read/claim shares one Redis execution with its authority check.
+        """
+        batches = self._apply(
+            "read_owned",
+            node,
+            session,
+            count,
+            old_consumer or "",
+            *(value for pair in leases.items() for value in pair),
+        )
+        result = []
+        for stream, rows in batches:
+            records = [
+                (mid, dict(zip(fields[::2], fields[1::2], strict=True))) for mid, fields in rows
+            ]
+            result.extend(self._decode("fetcher", records, stream.decode()))
+        return result
+
+    def pending_owned(self, partition: int, consumer: str) -> int:
+        """Current-layer entries held by this consumer; earlier layers closed with no PEL."""
+        depth = int(self.client.hget(self.meta, "depth"))
+        stream = self.frontier(depth, partition)
+        if not self.client.exists(stream):
+            return 0
+        summary = self.client.xpending(stream, GROUPS["fetcher"])
+        return sum(
+            int(c["pending"]) for c in summary["consumers"] if c["name"] == consumer.encode()
+        )
 
     def publish(self, mid: str, page: Page) -> bool:
+        if page.schema_version != 1:
+            raise ValueError("a partitioned page requires an authorized publisher")
+        return self._publish(mid, page)
+
+    def publish_owned(self, mid: str, page: Page, node: str, session: str, token: int) -> bool:
+        if page.schema_version != 2:
+            raise ValueError("expected a partitioned page")
+        page = replace(
+            page, frontier_id=mid, owner_node=node, fetch_session=session, fencing_token=token
+        )
+        try:
+            return self._publish(mid, page)
+        except ResponseError as exc:
+            if str(exc).startswith("STALE_LEASE"):
+                raise LeaseLost(str(exc)) from exc
+            raise
+
+    def _publish(self, mid: str, page: Page) -> bool:
         if page.run_id != self.run_id:
             raise ValueError("cross-run page")
         fields = [item for pair in page.encode().items() for item in pair]
-        return bool(self._apply("publish", page.task_id, mid, page.depth, *fields))
+        return bool(
+            self._apply(
+                "publish",
+                page.task_id,
+                mid,
+                page.depth,
+                page.partition,
+                page.owner_node,
+                page.fetch_session,
+                page.fencing_token,
+                *fields,
+            )
+        )
 
     def finish(self, mid: str, page: Page, success: bool) -> bool:
         if page.run_id != self.run_id:
             raise ValueError("cross-run page")
-        return bool(self._apply("finish", page.task_id, mid, page.depth, "S" if success else "E"))
+        return bool(
+            self._apply(
+                "finish", page.task_id, mid, page.depth, page.partition, "S" if success else "E"
+            )
+        )
 
     def advance(self, outbox_pending: int, *, allow_close: bool = True) -> str:
         return self._apply("advance", outbox_pending, int(allow_close)).decode()
@@ -167,7 +267,10 @@ class Streams:
         with self.client.pipeline(transaction=False) as pipe:
             pipe.hgetall(self.meta)
             pipe.hgetall(self.prefix + ":layers")
-            meta, layer_data = pipe.execute()
+            pipe.smembers(self.prefix + ":frontiers")
+            pipe.hgetall(self.prefix + ":partition_admitted")
+            pipe.hgetall(self.prefix + ":partition_completed")
+            meta, layer_data, registry, admitted, completed = pipe.execute()
         if not meta:
             raise ValueError("unknown Redis run")
         result = {
@@ -176,7 +279,12 @@ class Streams:
         }
         result["sealed"] = bool(result["sealed"])
         layers = {int(k): int(v) for k, v in layer_data.items()}
-        keys = [self.frontier(d) for d in sorted(layers)] + [self.pages]
+        partition_count = result.get("partition_count", 1)
+        if partition_count > 1:
+            keys = sorted(key.decode() for key in registry)
+        else:
+            keys = [self.frontier(d) for d in sorted(layers)]
+        keys.append(self.pages)
         with self.client.pipeline(transaction=False) as pipe:
             for key in keys:
                 pipe.xlen(key)
@@ -198,4 +306,17 @@ class Streams:
         result["next_layer"] = layers.get(result["depth"] + 1, 0)
         result["layers"] = layers
         result["streams"] = details
+        if partition_count > 1:
+            partitions = {}
+            for p in range(partition_count):
+                n = int(admitted.get(str(p).encode(), 0))
+                done = int(completed.get(str(p).encode(), 0))
+                partitions[p] = dict(
+                    admitted=n, completed=done, outstanding=n - done, lag=0, pending=0
+                )
+            for key in keys[:-1]:
+                part = partitions[int(key.rsplit(":", 2)[1])]
+                part["pending"] += details[key]["pending"]
+                part["lag"] += details[key]["lag"]
+            result["partitions"] = partitions
         return result

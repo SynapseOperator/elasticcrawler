@@ -19,10 +19,10 @@ def run(*args: str | Path) -> None:
     subprocess.run(args, check=True)
 
 
-def run_tests(p2_only: bool) -> None:
+def run_tests(suite: str = "") -> None:
     directory = Path("artifacts/tests")
-    if p2_only:
-        directory /= "p2"
+    if suite:
+        directory /= suite
     directory.mkdir(parents=True, exist_ok=True)
     # The Linux runner must own the reports written into its bind mount.
     user = ["--user", f"{os.getuid()}:{os.getgid()}"] if os.name == "posix" else []
@@ -49,7 +49,7 @@ def run_tests(p2_only: bool) -> None:
         "-o",
         "cache_dir=/tmp/pytest-cache",
         f"--junitxml={directory.as_posix()}/junit.xml",
-        "tests/p2" if p2_only else "tests",
+        (Path("tests") / suite).as_posix(),
     )
     run(*coverage, "report", "--show-missing")
     run(*coverage, "xml", "-o", f"{directory.as_posix()}/coverage.xml")
@@ -124,7 +124,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices="setup up down logs test test-p2 lint format truth smoke crawl reconcile bench-parser".split(),
+        choices="setup up down logs test test-p2 test-p3 lint format truth smoke crawl crawl-p3 reconcile bench-parser hash-study".split(),
     )
     parser.add_argument("--parser-mode", choices=("thread", "process"), default="thread")
     parser.add_argument(
@@ -150,8 +150,19 @@ def main() -> None:
             run(PYTHON, "-m", "ruff", "format", "--check", ".")
         case "format":
             run(PYTHON, "-m", "ruff", "format", ".")
-        case "test" | "test-p2":
-            run_tests(p2_only=command == "test-p2")
+        case "test" | "test-p2" | "test-p3":
+            run_tests(command.partition("-")[2])
+        case "crawl-p3":
+            run(
+                PYTHON,
+                "scripts/p3.py",
+                "--profile",
+                args.profile,
+                "--parser-mode",
+                args.parser_mode,
+            )
+        case "hash-study":
+            run(PYTHON, "scripts/p3.py", "hash-study")
         case "crawl":
             root = Path("artifacts/runs")
             target = args.output or root / uuid.uuid4().hex

@@ -14,10 +14,13 @@ ElasticCrawler 用自建 Web 靶场研究网页发现、任务交付与故障恢
 | 真值与校验 | 导出规范 URL、响应正文大小、摘要和出链；从种子遍历导出的图，检查覆盖情况。 |
 | 单节点爬虫 | asyncio/aiohttp 抓取、精确准入、分 Host 限速、robots、lxml 线程池或进程池、JSONL 记录与对账。 |
 | 分布式爬虫 | 独立的 Fetcher 与 Parser 副本、分层消费组、原子 URL 准入、PostgreSQL 页面和边、事务发件箱与受控消息重放。 |
+| 分区控制面（P3） | 64 个固定 Host 分区、虚拟节点哈希环、动态成员、限时排空与基于 fencing token 的消息交付。 |
 
 ```mermaid
 flowchart LR
-    C[运行控制器] -->|种子| F[(Redis frontier)]
+    C[运行控制器] -->|种子| F[(按分区和深度组织的 Frontier)]
+    C -->|期望分配| L[(Redis 租约)]
+    L -->|授权领取和发布| W
     F --> W[Fetcher]
     W <-->|HTTP| S[SimWeb]
     W --> B[(Redis pages)]
@@ -57,10 +60,10 @@ curl --noproxy "*" -H "Host: site-001.sim" http://127.0.0.1:8080/p/0
 在项目虚拟环境中执行以下命令，启动两个 Fetcher 和两个 Parser。
 
 ```sh
-python scripts/p2.py --profile configs/small.toml --fetchers 2 --parsers 2
+python scripts/p3.py --profile configs/small.toml --fetchers 2 --parsers 2
 ```
 
-未激活虚拟环境时，Linux 或 WSL 使用 `.venv/bin/python`，PowerShell 使用 `.\.venv\Scripts\python.exe`。脚本迁移数据库，准入种子，等待全部任务结束，从 PostgreSQL 导出记录并对账。`artifacts/runs/<run_id>/reconciliation.json` 给出页面、摘要和链接边的匹配结果。 [分布式运行指南](docs/distributed.md)
+未激活虚拟环境时，Linux 或 WSL 使用 `.venv/bin/python`，PowerShell 使用 `.\.venv\Scripts\python.exe`。脚本迁移数据库，准入种子，等待全部任务结束，从 PostgreSQL 导出记录并对账。`artifacts/runs/<run_id>/reconciliation.json` 给出页面、摘要和链接边的匹配结果。 可用 `scripts/p2.py` 复现单分区对照。 [分布式运行指南](docs/distributed.md) · [动态成员与分区租约](docs/partition-leases.md)
 
 ## 实验复现
 
@@ -68,6 +71,6 @@ python scripts/p2.py --profile configs/small.toml --fetchers 2 --parsers 2
 
 ## 路线图
 
-P1 和 P2 提供单节点与分布式爬取。P3–P4 将实现 Host 分区、租约与自动接管。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。 [架构](docs/architecture.md) · [路线图与实验设计](docs/roadmap.md)
+P1–P3 支持单节点与分布式爬取、Host 分区、租约与动态交接。P4 将引入自动故障接管。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。 [架构](docs/architecture.md) · [路线图与实验设计](docs/roadmap.md)
 
 欢迎通过贡献指南报告问题或提出建议。项目原创代码与文档采用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)

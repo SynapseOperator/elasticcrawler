@@ -1,6 +1,6 @@
-# Running the distributed crawler
+# Distributed data plane and single-partition baseline
 
-P2 turns a seed into HTTP requests, Redis deliveries and durable PostgreSQL results. The same URL normalization, robots checks, timeouts, redirects and parser core are used by the P1 baseline. Each worker has a unique consumer ID and can run in its own container. The controller drives a fixed set of replicas through one logical partition.
+P2 turns a seed into HTTP requests, Redis deliveries and durable PostgreSQL results. The same URL normalization, robots checks, timeouts, redirects and parser core are used by the P1 baseline. Each worker has a unique consumer ID and can run in its own container. This guide describes the shared data plane and the P2 single-partition configuration. The default distributed CLI creates a P3 partitioned run. [Run a 64-partition crawl or change membership](partition-leases.md)
 
 ## Run a trial
 
@@ -19,7 +19,7 @@ For direct control, the controller container exposes the following subcommands. 
 | Command after `docker compose run --rm controller` | Operation |
 | --- | --- |
 | `migrate` | Apply packaged, numbered SQL files transactionally. Repeated calls preserve existing schema and data. |
-| `run-create --run-id <id> --profile configs/small.toml --revision <git-sha>` | Create or resume matching initialization, admit seeds, seal input and open processing. Start with fresh IDs for independent trials. |
+| `run-create --partitions 1 --run-id <id> --profile configs/small.toml --revision <git-sha>` | Create or resume matching initialization, admit seeds, seal input and open processing. Start with fresh IDs for independent trials. |
 | `run-status --run-id <id>` | Inspect groups, pending work, worker distribution and SQL counts. Exact SQL edge counts scan run data. |
 | `run-wait --run-id <id>` | Poll and advance eligible BFS layers, write progress and set the terminal SQL state. Keep this controller active while workers run. |
 | `run-cancel --run-id <id>` | Close the run to further work and preserve its state for inspection. |
@@ -88,4 +88,4 @@ P2 retains stream history, including acknowledged HTML bodies. `XLEN` measures s
 
 The SQL export contains `run.json`, `pages.jsonl`, `edges.jsonl` and `failures.jsonl`. The controller adds `distributed-state.json` with counts, stream/PEL details, pending outbox, worker identities and SQL sizes. `metrics.json` separates actual HTTP sends, robots, redirects, retries, duplicate successful transfers and message redelivery. Initial page GETs exclude robots, redirects and retries. Subtracting the number of distinct initial targets counts repeated physical fetches across nodes. Missing final worker samples may make wire totals unavailable. Task counts per winning Fetcher and Parser are measured from committed outcomes. `progress.jsonl` and `resources.jsonl` contain timestamped samples, so recorded peaks are observed lower bounds. PostgreSQL relation and database footprints include other runs in the same store. The summed per-run row sizes exclude indexes and physical page overhead.
 
-An offline scorer reads the SQL JSONL and matching truth. Check `reconciliation.json` for missing, extra and duplicate records, byte and digest mismatches, complete edge precision/recall and unresolved failures. P2 assumes one available Redis and one available PostgreSQL. AOF and database durability do not provide automatic failover. Host ownership, fencing, automatic takeover and recovery after loss of shared state are outside this phase.
+An offline scorer reads the SQL JSONL and matching truth. Check `reconciliation.json` for missing, extra and duplicate records, byte and digest mismatches, complete edge precision/recall and unresolved failures. P2 assumes one available Redis and one available PostgreSQL. AOF and database durability do not provide automatic failover. P3 adds Host ownership and fencing in partitioned runs. Automatic recovery of pending messages and recovery after loss of shared state remain future work.
