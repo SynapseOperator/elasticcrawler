@@ -21,21 +21,24 @@ flowchart LR
     P -->|finish and ACK pages| Q
 ```
 
-The data plane has one logical partition, labelled 0. Fetchers reuse the P1 network policy and Parsers invoke the P1 lxml function in a thread or process pool. Their only shared state is in Redis and PostgreSQL. Redis owns run-scoped URL membership, stage identities, task counts and delivery. SQL owns immutable results and the intent to publish discoveries. Body messages carry unmodified bytes. [Messages and database keys](distributed.md#message-and-storage-contracts)
+The P2 baseline uses one logical partition, labelled 0. Fetchers reuse the P1 network policy and Parsers invoke the P1 lxml function in a thread or process pool. Their only shared state is in Redis and PostgreSQL. Redis owns run-scoped URL membership, stage identities, task counts and delivery. SQL owns immutable results and the intent to publish discoveries. Body messages carry unmodified bytes. [Messages and database keys](distributed.md#message-and-storage-contracts)
 
 The control plane creates the run with its seeds, configuration digest and source revision, initializes groups, seals seed input and advances BFS layers. Parser admission can append to the next layer while Fetchers pause at the Pages high-water mark. Only the current layer is eligible for fetching. Once its work has committed, admission at the next depth preserves the shortest hop count for each destination, including multi-seed runs.
 
 The outstanding count starts at one per admitted URL. A Fetcher's handoff preserves that count. Each Parser first commits the result and outbox, publishes all children, marks the intent published and then finishes the source task. The serialized Redis transition checks the stable task stage and stream ID before decrementing and acknowledging. Completion also requires sealed input, zero uncompleted layer work, zero undelivered and pending entries, and agreement with SQL outcomes and pending intents. [Replay windows and completion](distributed.md#delivery-and-replay)
 
+### P3 Fetcher control plane
+
+A v2 run fixes the Host routing map and the number of partitions. Its coordinator commits a desired consistent-hash assignment with a compare-and-set on membership version and generation. Fetchers acquire, renew and release per-partition leases against Redis time. Each read and each result handoff carries the original session and token. The Parser consumes already-authorized Pages entries through the shared P2 SQL/outbox path. A global BFS layer spans all active partitions. [Partition protocol and operator commands](partition-leases.md)
+
 ## URL identity
 
 Resolve relative references against the HTTP response's effective URL, subject to the first valid HTML base href. Remove fragments, lowercase the scheme and hostname, canonicalize international hostnames, remove default ports, normalize dot segments and use `/` for an empty HTTP path. Accept HTTP(S) within the experiment's allowlist. Preserve path case, significant trailing slash, repeated query keys, query order and reserved percent escapes. The page key uses the canonical requested URL. Edges retain their source even when another source has already discovered the destination. The body measurement counts entity bytes, excluding headers and chunk framing. SimWeb serves identity encoding. [URL and HTTP policy](crawler.md#network-policy-and-limits)
 
-## Target architecture for P3–P6
+## Target architecture for P4–P6
 
 | Phase | Change to the running system | Correctness obligation |
 | --- | --- | --- |
-| P3 | Hash the canonical Host into 64 fixed partitions; map partitions to live Fetchers with consistent hashing and leases. | Fix the hash algorithm and partition count per run. Validate active ownership and monotonic fencing tokens during renewal, handoff and authorized writes. |
 | P4 | Detect stopped owners, reclaim deliveries and coordinate backpressure and termination across membership changes. | Test an expired owner resuming after handoff, outstanding PEL entries and SQL work surviving restart. Close admission and include all derived work before declaring completion. |
 | P5 | Expose run-scoped metrics to Prometheus and Grafana. | Separate stream history, lag, pending work, outbox backlog, HTTP sends and logical task completion. |
 | P6 | Deploy workloads to Kubernetes and scale Parser replicas with KEDA. | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |

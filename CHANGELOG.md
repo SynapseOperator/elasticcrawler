@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — P2
+## Unreleased — P3
+
+- Route eligible Hosts into 64 fixed Frontier partitions. Version 2 records identify the source stream, delivery and authorized Fetcher session.
+- Assign partitions on a virtual-node ring and fence reads, publication and acknowledgements with server-timed leases. Support live join, draining and controlled replay by the current owner.
+- Add member and lease inspection, Compose resizing trials and a reproducible comparison with modulo assignment.
+
+## P2
 
 - Add independent Fetcher and Parser replicas communicating through Redis Streams, exact Lua admission, breadth-first layer barriers and an explicit consumer replay command.
 - Persist immutable page or failure outcomes, source edges and discovery intents in a PostgreSQL transaction. Export each run for complete independent scoring.

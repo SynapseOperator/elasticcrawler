@@ -30,7 +30,7 @@ jobs:
         run: make setup
       - name: Lint and check formatting
         run: make lint
-      - name: Run P0, P1 and P2 tests with real Redis and PostgreSQL
+      - name: Run regression, partition, membership and fencing tests with real stores
         run: make test
       - name: Export and traverse the small fixture
         run: make truth
@@ -54,6 +54,10 @@ jobs:
         env:
           COMPOSE_PROJECT_NAME: elasticcrawler
         run: .venv/bin/python scripts/p2.py --profile configs/small.toml --run-id ci-process --parser-mode process --fetchers 1 --parsers 1
+      - name: Verify partitioned discovery against all small-corpus pages and edges
+        run: .venv/bin/python scripts/p3.py --run-id ci-partitions --parser-mode process
+      - name: Resize a running partitioned crawler and score its SQL export
+        run: .venv/bin/python scripts/p3.py --run-id ci-resize --profile configs/rebalance.toml --fetchers 2 --scale-to 3 --scale-after 10
       - name: Show service logs on failure
         if: failure()
         run: make logs

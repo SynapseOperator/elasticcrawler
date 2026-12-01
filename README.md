@@ -14,10 +14,13 @@ ElasticCrawler studies HTTP discovery, reliable task delivery and recovery using
 | Oracle and verifier | Export each canonical URL, its response size, digest and outbound links. Traverse the exported graph from the seed. |
 | Single node (P1) | Bounded asyncio/aiohttp fetching, exact admission, per-host pacing, robots, lxml thread/process parsing and local JSONL results. |
 | Distributed (P2) | Independent Fetcher and Parser replicas, depth-layered consumer groups, atomic URL admission, PostgreSQL pages and edges, a transactional outbox and controlled message replay. |
+| Fetcher ownership (P3) | 64 fixed Host partitions, virtual-node ring assignment, live membership, bounded handoff and token-fenced delivery. |
 
 ```mermaid
 flowchart LR
-    C[Run controller] -->|seeds| F[(Redis frontier)]
+    C[Run controller] -->|seeds| F[(Redis frontier by partition and depth)]
+    C -->|desired map| L[(Redis leases)]
+    L -->|fenced delivery| W
     F --> W[Fetchers]
     W <-->|HTTP| S[SimWeb]
     W --> B[(Redis pages)]
@@ -57,10 +60,10 @@ The crawl starts from one seed, then the scorer checks pages, body digests and e
 From the project virtual environment, run the small profile with two Fetchers and two Parsers.
 
 ```sh
-python scripts/p2.py --profile configs/small.toml --fetchers 2 --parsers 2
+python scripts/p3.py --profile configs/small.toml --fetchers 2 --parsers 2
 ```
 
-Use `.venv/bin/python` on Linux or WSL, or `.\.venv\Scripts\python.exe` in PowerShell if the environment is inactive. The runner migrates the database, admits the seed, waits for all work, exports SQL results and scores the run. Inspect `artifacts/runs/<run_id>/reconciliation.json` for complete page and edge agreement. [Distributed operator guide](docs/distributed.md)
+Use `.venv/bin/python` on Linux or WSL, or `.\.venv\Scripts\python.exe` in PowerShell if the environment is inactive. The runner migrates the database, admits the seed, waits for all work, exports SQL results and scores the run. Inspect `artifacts/runs/<run_id>/reconciliation.json` for complete page and edge agreement. Use `scripts/p2.py` for the single-partition baseline. [Distributed operator guide](docs/distributed.md) · [Membership and partition leases](docs/partition-leases.md)
 
 ## Reproduce the target
 
@@ -68,6 +71,6 @@ The formal profile contains 200 hosts and 160,000 pages, each with 10–30 outgo
 
 ## Roadmap
 
-P1 and P2 provide local and distributed crawling. P3–P4 will add host partition ownership, leases and automatic recovery. P5–P6 cover observability and Kubernetes/KEDA. P7 runs seven quantitative experiments. P8 packages the report and demonstration. [Architecture](docs/architecture.md) · [Roadmap and E1–E7](docs/roadmap.md)
+P1–P3 provide local and distributed crawling, Host partition ownership and live rebalance. P4 will add automatic fault recovery. P5–P6 cover observability and Kubernetes/KEDA. P7 runs seven quantitative experiments. P8 packages the report and demonstration. [Architecture](docs/architecture.md) · [Roadmap and E1–E7](docs/roadmap.md)
 
 Use the contribution guide to report a bug or propose a change. Original project code and documentation use the MIT license. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
