@@ -16,6 +16,7 @@ ElasticCrawler studies HTTP discovery, reliable task delivery and recovery using
 | Distributed (P2) | Independent Fetcher and Parser replicas, depth-layered consumer groups, atomic URL admission, PostgreSQL pages and edges, a transactional outbox and controlled message replay. |
 | Fetcher ownership (P3) | 64 fixed Host partitions, virtual-node ring assignment, live membership, bounded handoff and token-fenced delivery. |
 | Automatic recovery (P4) | Surviving Workers reclaim expired deliveries, replay committed SQL outboxes, and close the run after all recovered work finishes. |
+| Observability (P5) | A read-only run console, a 64-partition ownership map, a recovery timeline and five provisioned Grafana dashboards backed by Prometheus. |
 
 ```mermaid
 flowchart LR
@@ -30,6 +31,11 @@ flowchart LR
     D -->|committed discoveries via parser| F
     D -->|export| V[Offline scoring]
     T[Matching truth file] --> V
+    F --> O[Read-only Observer]
+    D --> O
+    O --> UI[Run console]
+    O --> M[Prometheus]
+    M --> G[Grafana]
 ```
 
 ## Quick start
@@ -66,12 +72,28 @@ python scripts/p3.py --profile configs/small.toml --fetchers 2 --parsers 2
 
 Use `.venv/bin/python` on Linux or WSL, or `.\.venv\Scripts\python.exe` in PowerShell if the environment is inactive. The runner migrates the database, admits the seed, waits for all work, exports SQL results and scores the run. Inspect `artifacts/runs/<run_id>/reconciliation.json` for complete page and edge agreement. Use `scripts/p2.py` for the single-partition baseline. [Distributed operator guide](docs/distributed.md) · [Membership and partition leases](docs/partition-leases.md)
 
+### Observe a run
+
+From the active project environment, launch a monitored run with two Fetchers, two Parsers and automatic recovery.
+
+```sh
+python scripts/p5.py --profile configs/small.toml --rate 4
+```
+
+Open the [run console](http://127.0.0.1:18081), [Grafana](http://127.0.0.1:13000/dashboards) or [Prometheus targets](http://127.0.0.1:19090/targets). The console distinguishes discovered work, corpus target progress and independently scored results. Select a partition to inspect its lease, or filter the timeline to investigate a handoff. [Demo and fault scenarios](docs/demo.md) · [Observation API](docs/observability.md) · [Metrics and units](docs/metrics.md)
+
+| Run overview | Partition ownership |
+| --- | --- |
+| ![Live workload and queues](docs/images/overview.png) | ![Host partitions and active grants](docs/images/partitions.png) |
+| **Grafana queues and backpressure** | **Recovery timeline** |
+| ![Measured queue history](docs/images/queues.png) | ![Worker recovery events](docs/images/recovery.png) |
+
 ## Reproduce the target
 
 The formal profile contains 200 hosts and 160,000 pages, each with 10–30 outgoing links. A fixed backbone guarantees a path from the seed. Independent traversal verifies the exported graph. Truth is for scoring; the crawler discovers links through HTTP. Small runs and CI use the same generator as the formal profile. Keep raw exports under ignored `artifacts/`. [Crawler usage and metrics](docs/crawler.md) · [SimWeb guide](docs/simweb.md) · [Development](docs/development.md)
 
 ## Roadmap
 
-P1–P4 provide the local baseline, distributed crawling, live partition handoffs and automatic Worker recovery. To reproduce a fault trial, run `python scripts/p4.py --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2` from the project environment. P5–P6 cover observability and Kubernetes/KEDA. P7 runs seven quantitative experiments. P8 packages the report and demonstration. [Fault recovery and measurements](docs/fault-recovery.md) · [Roadmap](docs/roadmap.md)
+P1–P5 provide the local baseline, distributed crawling, live partition handoffs, automatic Worker recovery and monitoring. P6 targets Kubernetes and KEDA. P7 covers seven quantitative experiments and P8 packages the report and demonstration. [Fault recovery and measurements](docs/fault-recovery.md) · [Roadmap](docs/roadmap.md)
 
 Use the contribution guide to report a bug or propose a change. Original project code and documentation use the MIT license. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)

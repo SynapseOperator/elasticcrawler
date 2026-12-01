@@ -16,6 +16,7 @@ ElasticCrawler 用自建 Web 靶场研究网页发现、任务交付与故障恢
 | 分布式爬虫 | 独立的 Fetcher 与 Parser 副本、分层消费组、原子 URL 准入、PostgreSQL 页面和边、事务发件箱与受控消息重放。 |
 | 分区控制面（P3） | 64 个固定 Host 分区、虚拟节点哈希环、动态成员、限时排空与基于 fencing token 的消息交付。 |
 | 自动故障恢复（P4） | 健康节点自动认领已失效的交付，从已提交的 SQL 结果重放派生任务；全局关闭检查覆盖 PEL、交付绑定和未发布 Outbox。 |
+| 可观测性（P5） | 只读运行管理台展示 64 个分区的所有权与故障接管时间线，Prometheus 采集指标，Grafana 自动加载五个看板。 |
 
 ```mermaid
 flowchart LR
@@ -30,6 +31,11 @@ flowchart LR
     D -->|Parser 发布已提交的发现| F
     D -->|导出| V[离线对账]
     T[同一配置的真值] --> V
+    F --> O[只读 Observer]
+    D --> O
+    O --> UI[运行管理台]
+    O --> M[Prometheus]
+    M --> G[Grafana]
 ```
 
 ## 快速启动
@@ -66,12 +72,28 @@ python scripts/p3.py --profile configs/small.toml --fetchers 2 --parsers 2
 
 未激活虚拟环境时，Linux 或 WSL 使用 `.venv/bin/python`，PowerShell 使用 `.\.venv\Scripts\python.exe`。脚本迁移数据库，准入种子，等待全部任务结束，从 PostgreSQL 导出记录并对账。`artifacts/runs/<run_id>/reconciliation.json` 给出页面、摘要和链接边的匹配结果。 可用 `scripts/p2.py` 复现单分区对照。 [分布式运行指南](docs/distributed.md) · [动态成员与分区租约](docs/partition-leases.md)
 
+### 观察运行
+
+在项目虚拟环境中启动一次带监控的小规模爬取。两个 Fetcher 和两个 Parser 使用 64 个逻辑分区，启用 P4 自动接管。
+
+```sh
+python scripts/p5.py --profile configs/small.toml --rate 4
+```
+
+打开[运行管理台](http://127.0.0.1:18081)、[Grafana](http://127.0.0.1:13000/dashboards) 或 [Prometheus 采集目标](http://127.0.0.1:19090/targets)。总览分别展示已发现任务的完成情况、靶场目标进度和独立对账结果。点击分区可查看租约和积压，按角色或事件筛选时间线可追踪真实接管。[演示与故障实验](docs/demo.md) · [查询 API](docs/observability.md) · [指标字典](docs/metrics.md)
+
+| 运行总览 | 分区所有权 |
+| --- | --- |
+| ![运行中的任务与队列](docs/images/overview.png) | ![分区和有效租约](docs/images/partitions.png) |
+| **Grafana 队列及背压** | **故障恢复时间线** |
+| ![队列历史采样](docs/images/queues.png) | ![Worker 故障恢复事件](docs/images/recovery.png) |
+
 ## 实验复现
 
 正式配置含 200 个站点、160,000 个页面，每页有 10–30 条出链。生成器为所有页面保留连通骨架，验证器从初始 URL 独立遍历导出的边。真值用于实验结束后对账；当前爬虫通过真实 HTTP 和 HTML 发现链接。日常测试与正式实验使用同一生成器，原始数据保存在被 Git 忽略的 `artifacts/`。 [爬虫操作与指标](docs/crawler.md) · [靶场使用说明](docs/simweb.md) · [开发环境](docs/development.md)
 
 ## 路线图
 
-P1–P4 支持单节点基线、分布式爬取、分区交接和 Worker 自动恢复。在项目 Python 环境中执行 `python scripts/p4.py --scenario parser-kill --profile configs/small.toml --fetchers 2 --parsers 2`，可复现一次 Parser 被强杀后的自动接管与完整对账。P5–P6 引入监控、Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。[故障恢复协议和指标](docs/fault-recovery.md) · [路线图](docs/roadmap.md)
+P1–P5 支持单节点基线、分布式爬取、分区交接、Worker 自动恢复与运行监控。P6 计划引入 Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。[故障恢复协议和指标](docs/fault-recovery.md) · [路线图](docs/roadmap.md)
 
 欢迎通过贡献指南报告问题或提出建议。项目原创代码与文档采用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
