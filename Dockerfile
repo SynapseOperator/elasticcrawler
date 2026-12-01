@@ -10,6 +10,13 @@ COPY configs/ configs/
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "elasticcrawler.cli"]
 
+FROM crawler AS integration
+USER root
+COPY requirements-dev.lock .
+RUN pip install --no-cache-dir -r requirements-dev.lock
+USER 10001:10001
+ENTRYPOINT ["python"]
+
 FROM base AS simweb
 COPY src/ src/
 COPY configs/ configs/

@@ -8,3 +8,4 @@
 **/*.pyc
 **/*.egg-info/
 !requirements-runtime.lock
+!requirements-dev.lock

@@ -4,6 +4,7 @@ import asyncio
 import math
 import socket
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from ipaddress import ip_address, ip_network
 from time import perf_counter
@@ -112,8 +113,11 @@ class _Reply:
 
 
 class Fetcher:
-    def __init__(self, options: FetchOptions):
+    def __init__(
+        self, options: FetchOptions, page_get_observer: Callable[[str], None] | None = None
+    ):
         self.options = options
+        self.page_get_observer = page_get_observer
         self._global = asyncio.Semaphore(options.concurrency)
         self._slots = {h: asyncio.Semaphore(options.per_host) for h in options.allowed_hosts}
         self._start = {h: asyncio.Lock() for h in options.allowed_hosts}
@@ -192,6 +196,8 @@ class Fetcher:
         if kind == "page":
             self.metrics["duplicate_fetches"] += not retry and url in self._seen_page_gets
             self._seen_page_gets.add(url)
+            if not retry and self.page_get_observer is not None:
+                self.page_get_observer(url)
 
     async def _request(self, url: str, kind: str, retry: bool) -> _Reply:
         host = urlsplit(url).hostname

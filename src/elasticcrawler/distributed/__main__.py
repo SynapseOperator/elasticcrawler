@@ -1,0 +1,196 @@
+"""Control one fixed-membership Redis Streams crawl."""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import socket
+import tomllib
+from pathlib import Path
+
+from redis import Redis
+
+from ..fetch import FetchOptions
+from ..urls import in_scope, normalize_url
+from .controller import cancel_run, digest, export_run, initialize, wait_run
+from .storage import Storage
+from .streams import Streams
+from .workers import fetch_worker, parse_worker
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = argparse.ArgumentParser(prog="elasticcrawler distributed")
+    sub = cli.add_subparsers(dest="command", required=True)
+    sub.add_parser("migrate", help="apply versioned PostgreSQL migrations")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--run-id", default=os.environ.get("EC_RUN_ID"), help="explicit run or EC_RUN_ID"
+    )
+    create = sub.add_parser("run-create", parents=[common])
+    create.add_argument("--profile", type=Path, default=Path("configs/small.toml"))
+    create.add_argument("--seed", action="append")
+    create.add_argument("--revision", required=True, help="git SHA used to build the worker images")
+    create.add_argument("--parser-mode", choices=["thread", "process"], default="thread")
+    create.add_argument("--parser-workers", type=int, default=4)
+    create.add_argument("--prefetch", type=int, default=8)
+    create.add_argument("--concurrency", type=int, default=8)
+    create.add_argument("--per-host", type=int, default=2)
+    create.add_argument("--rate", type=float, default=30)
+    create.add_argument("--timeout", type=float, default=5)
+    create.add_argument("--retries", type=int, default=2)
+    create.add_argument("--max-depth", type=int, default=200000)
+    create.add_argument("--max-pages", type=int, default=200000)
+    create.add_argument("--per-host-pages", type=int, default=200000)
+    create.add_argument("--max-url-length", type=int, default=4096)
+    create.add_argument("--high-water", type=int, default=256)
+    create.add_argument("--low-water", type=int, default=128)
+    create.add_argument("--local-faults", action="store_true")
+    for role in ["fetch-worker", "parse-worker"]:
+        worker = sub.add_parser(role, parents=[common])
+        worker.add_argument(
+            "--claim-stopped-consumer",
+            help="explicit operator assertion that the named old process has stopped",
+        )
+    sub.add_parser("run-status", parents=[common])
+    sub.add_parser("run-cancel", parents=[common])
+    wait = sub.add_parser("run-wait", parents=[common])
+    wait.add_argument("--interval", type=float, default=0.25)
+    for proc in [wait, sub.add_parser("export-run", parents=[common])]:
+        proc.add_argument(
+            "--output", type=Path, help="local evidence directory; default artifacts/runs/<run_id>"
+        )
+    args = cli.parse_args(argv)
+    if args.command != "migrate" and not args.run_id:
+        cli.error("--run-id or EC_RUN_ID is required")
+    if args.command == "migrate":
+        with Storage() as db:
+            db.migrate()
+        print("PostgreSQL migrations applied")
+        return 0
+    with Redis.from_url(
+        os.environ.get("EC_REDIS_URL", "redis://redis:6379/0"), protocol=2
+    ) as redis:
+        streams = Streams(redis, args.run_id)
+        with Storage() as db:
+            if args.command == "run-create":
+                with args.profile.open("rb") as f:
+                    profile = tomllib.load(f)
+                sites = profile["sites"]
+                if type(sites) is not int or not 1 <= sites <= 200:
+                    cli.error("use 1 to 200 virtual sites on the Compose network")
+                hosts = [f"site-{i:03}.sim" for i in range(1, sites + 1)]
+                seeds = list(
+                    dict.fromkeys(
+                        normalize_url(u) for u in args.seed or ["http://site-001.sim/p/0"]
+                    )
+                )
+                if any(not in_scope(u, hosts) or len(u) > args.max_url_length for u in seeds):
+                    cli.error("seed outside configured scope or URL length limit")
+                if (
+                    min(args.max_pages, args.per_host_pages, args.parser_workers, args.prefetch) < 1
+                    or args.max_depth < 0
+                    or not 0 <= args.low_water < args.high_water
+                ):
+                    cli.error("invalid run limits")
+                network = dict(
+                    concurrency=args.concurrency,
+                    per_host=args.per_host,
+                    rate=args.rate,
+                    timeout=args.timeout,
+                    retries=args.retries,
+                    fault_mode=args.local_faults,
+                    max_url_length=args.max_url_length,
+                )
+                FetchOptions(frozenset(hosts), "127.0.0.1", **network)
+                config = {
+                    "schema_version": 1,
+                    "profile": profile,
+                    "seeds": seeds,
+                    "hosts": hosts,
+                    "network": network,
+                    **{
+                        k: getattr(args, k)
+                        for k in (
+                            "parser_mode",
+                            "parser_workers",
+                            "prefetch",
+                            "max_depth",
+                            "max_pages",
+                            "per_host_pages",
+                            "max_url_length",
+                            "high_water",
+                            "low_water",
+                        )
+                    },
+                }
+                initialize(db, streams, args.run_id, config, args.revision)
+                print(json.dumps({"run_id": args.run_id, "digest": digest(config)}))
+                return 0
+            run = db.get_run(args.run_id)
+            if not run:
+                cli.error("unknown run")
+            config = run["config"]
+            fingerprint = digest(config)
+            if fingerprint != run["config_digest"]:
+                cli.error("stored configuration digest mismatch")
+            if args.command in ("fetch-worker", "parse-worker"):
+                if run["status"] != "running":
+                    cli.error("worker requires a running SQL run")
+                streams.check(fingerprint)
+                if args.command == "fetch-worker":
+                    network = FetchOptions(
+                        frozenset(config["hosts"]),
+                        socket.gethostbyname("simweb"),
+                        **config["network"],
+                    )
+                    asyncio.run(
+                        fetch_worker(
+                            streams,
+                            fingerprint,
+                            network,
+                            high_water=config["high_water"],
+                            low_water=config["low_water"],
+                            old_consumer=args.claim_stopped_consumer,
+                        )
+                    )
+                else:
+                    asyncio.run(
+                        parse_worker(
+                            streams,
+                            db,
+                            fingerprint,
+                            mode=config["parser_mode"],
+                            workers=config["parser_workers"],
+                            prefetch=config["prefetch"],
+                            old_consumer=args.claim_stopped_consumer,
+                        )
+                    )
+                return 0
+            if args.command == "run-status":
+                print(
+                    json.dumps(
+                        {"redis": streams.snapshot(), "postgres": db.stats(args.run_id)},
+                        indent=2,
+                        default=str,
+                    )
+                )
+                return 0
+            if args.command == "run-cancel":
+                print(json.dumps({"run_id": args.run_id, "status": cancel_run(db, streams, run)}))
+                return 0
+            output = args.output or Path("artifacts/runs") / args.run_id
+            if args.command == "run-wait":
+                if not math.isfinite(args.interval) or args.interval <= 0:
+                    cli.error("poll interval must be finite and positive")
+                return (
+                    0
+                    if wait_run(db, streams, args.run_id, output, args.interval) == "completed"
+                    else 1
+                )
+            print(json.dumps(export_run(db, streams, args.run_id, output), indent=2))
+            return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
