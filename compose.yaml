@@ -58,6 +58,16 @@ services:
           site-196.sim, site-197.sim, site-198.sim, site-199.sim, site-200.sim
         ]
 
+  crawler:
+    profiles: ["crawl"]
+    build:
+      context: .
+      target: crawler
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./artifacts/runs:/app/artifacts/runs
+    command: ["crawl", "--compose", "--profile", "${SIMWEB_CONFIG:-configs/small.toml}"]
+
   redis:
     image: redis:8.4.8-trixie@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb
     command: ["redis-server", "--appendonly", "yes"]

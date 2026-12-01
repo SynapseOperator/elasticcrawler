@@ -1,10 +1,16 @@
 # Architecture and correctness contracts
 
-## Running in P0
+## Running in P1
 
-SimWeb is the only application process. It maps an HTTP Host and page path to a deterministic representation. Offline tools export the oracle and traverse its edges. Redis and PostgreSQL start with persistent volumes so developers can check connectivity and capabilities. SimWeb has no database dependency. A client needs only the HTTP endpoint; only the experiment scorer reads the oracle.
+SimWeb and the crawler are independent processes. It maps an HTTP Host and page path to a deterministic representation. Offline tools export the oracle and traverse its edges. Redis and PostgreSQL start with persistent volumes so developers can check connectivity and capabilities. SimWeb has no database dependency. A client needs only the HTTP endpoint; only the experiment scorer reads the oracle.
 
-## Target architecture (P1–P6)
+### Single-node data path
+
+Seeds enter a canonical-URL state map owned by the event loop. A fixed set of fetch workers shares one aiohttp session. A bounded queue holds fetched bodies, and parser workers offload lxml to a persistent thread or process pool. Each successful parser completion writes its source’s edges and page record and admits new destinations. One output directory holds one run. The scorer reads the finished JSONL and the offline oracle.
+
+Breadth-first layers give each page its shortest hop depth. A frontier item's outstanding count is released after failure or after parsing and discovery. The scheduler can close a layer when this count reaches zero, then starts the next layer or finishes. A full body buffer can pause producers; parsers can always publish the next layer's URL strings. See [operator guide](crawler.md) for limits and metric definitions.
+
+## Target architecture (P2–P6)
 
 ```mermaid
 flowchart LR
@@ -24,7 +30,7 @@ The control plane owns run creation, seed admission, membership, leases, recover
 
 ## Proposed interfaces
 
-The following are wire and storage proposals for later phases. P0 does not create streams or database tables.
+The following are wire and storage proposals for later phases. Stream creation and business tables begin in P2.
 
 | Interface | Proposed fields | Identity and use |
 | --- | --- | --- |
