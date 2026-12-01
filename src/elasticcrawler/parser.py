@@ -54,10 +54,18 @@ def parse_page(page: ParseInput) -> ParsedPage:
     invalid = 0
     error = None
     try:
-        parser = html.HTMLParser(encoding=headers.get_content_charset(), no_network=True)
-        document = html.document_fromstring(page.body, parser=parser)
+        charset = headers.get_content_charset()
+        if headers.get_content_type() == "application/xhtml+xml":
+            parser = etree.XMLParser(encoding=charset, resolve_entities=False, no_network=True)
+            document = etree.fromstring(page.body, parser=parser)
+            namespace = "{http://www.w3.org/1999/xhtml}"
+        else:
+            document = html.document_fromstring(
+                page.body, parser=html.HTMLParser(encoding=charset, no_network=True)
+            )
+            namespace = ""
         base = page.effective_url
-        for element in document.iter("base"):
+        for element in document.iter(namespace + "base"):
             href = element.get("href")
             if href is not None:
                 try:
@@ -65,7 +73,7 @@ def parse_page(page: ParseInput) -> ParsedPage:
                 except ValueError:
                     continue
                 break
-        for anchor in document.iter("a"):
+        for anchor in document.iter(namespace + "a"):
             href = anchor.get("href")
             if href is None:
                 continue
@@ -76,7 +84,7 @@ def parse_page(page: ParseInput) -> ParsedPage:
                 invalid += 1
             else:
                 links[link] = None
-    except (etree.ParserError, LookupError, ValueError) as exc:
+    except (etree.ParserError, etree.XMLSyntaxError, LookupError, ValueError) as exc:
         error = str(exc)
     finished = time.perf_counter_ns()
     return ParsedPage(

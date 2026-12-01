@@ -66,3 +66,13 @@ def test_parser_executes_in_real_worker_and_pool_shuts_down(mode):
             assert result.worker_pid != os.getpid()
     with pytest.raises(RuntimeError):
         pool.submit(parse_page, inp)
+
+
+def test_xhtml_namespace_and_base():
+    body = (
+        b'<x:html xmlns:x="http://www.w3.org/1999/xhtml">'
+        b'<x:head><x:base href="/docs/"/></x:head>'
+        b'<x:body><x:a href="next">Next</x:a></x:body></x:html>'
+    )
+    assert parse_page(page(body, "application/xhtml+xml")).links == ("http://two.sim/docs/next",)
+    assert parse_page(page(body[:-5], "application/xhtml+xml")).parse_status == "error"
