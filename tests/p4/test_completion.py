@@ -1,5 +1,7 @@
 """Fixed-store recovery barriers, orphan diagnosis and restartable closure."""
 
+import asyncio
+import json
 import os
 import uuid
 
@@ -10,6 +12,7 @@ from elasticcrawler.distributed.contracts import task_id
 from elasticcrawler.distributed.controller import digest, inspect_outbox, wait_run
 from elasticcrawler.distributed.storage import Storage
 from elasticcrawler.distributed.streams import Streams
+from elasticcrawler.distributed.workers import parse_worker
 
 
 @pytest.fixture
@@ -64,3 +67,34 @@ def test_unpublished_orphan_keeps_evidence_and_fails_run(stores):
     assert db.pending_count(streams.run_id) == 1
     assert streams.client.hget(streams.prefix + ":diagnostics", "orphan_outbox") == tid.encode()
     assert db.get_run(streams.run_id)["status"] == streams.status() == "error"
+
+
+def test_poison_entry_stops_run_and_remains_pending(stores, tmp_path):
+    streams, db = stores
+    streams.seal()
+    # Simulate malformed stored data at the message boundary on this isolated run.
+    mid = streams.client.xadd(streams.pages, {"run_id": streams.run_id, "depth": "999"})
+    fingerprint = db.get_run(streams.run_id)["config_digest"]
+    with pytest.raises(ResponseError, match="invalid pending Pages task"):
+        asyncio.run(
+            asyncio.wait_for(
+                parse_worker(
+                    streams,
+                    db,
+                    fingerprint,
+                    automatic_recovery=True,
+                    node_id="fixture",
+                    heartbeat_ms=50,
+                    member_ttl_ms=1000,
+                    prefetch=1,
+                ),
+                timeout=4,
+            )
+        )
+    [(worker, raw)] = streams.client.hgetall(streams.prefix + ":workers").items()
+    assert json.loads(raw)["error"] == "ResponseError"
+    pending = streams.client.xpending_range(streams.pages, "parsers", mid, mid, 1)
+    assert pending[0]["consumer"] == worker
+    assert streams.client.xrange(streams.pages, mid, mid)[0][0] == mid
+    assert wait_run(db, streams, streams.run_id, tmp_path, 0.01) == "error"
+    assert db.get_run(streams.run_id)["status"] == "error"
