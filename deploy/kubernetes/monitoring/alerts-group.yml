@@ -1,0 +1,10 @@
+  - name: elasticcrawler-kube
+    rules:
+      - alert: PagesLagUnknown
+        expr: |
+          (elasticcrawler_run_status{status="running"} == 1)
+          unless on(run_id) (elasticcrawler_stream_lag{stage="pages"} >= 0)
+        for: 30s
+        labels: {severity: warning}
+        annotations:
+          summary: "The Observer cannot establish the current Pages group lag"
