@@ -1,13 +1,16 @@
 """Evidence gates used to select comparable, complete distributed trials."""
 
 import json
+import os
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
+from redis import Redis
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from p7_compose import validate_terminal, window_ms
+from p7_compose import SAMPLE, validate_terminal, window_ms
 from p7_compose_resources import summarize
 
 
@@ -65,3 +68,22 @@ def test_sampled_resources_aggregate_workers_before_summarizing(tmp_path):
     assert summary["redis_commands_per_second"] == 100
     p.write_text(json.dumps(rows[0]), encoding="utf-8")
     assert summarize(p, "demo")["sql_transactions_per_second"] is None
+
+
+def test_unknown_lag_remains_missing_until_redis_reports_a_count():
+    base = "ec:{p7-probe-" + uuid.uuid4().hex + "}"
+    key = base + ":pages"
+    with Redis.from_url(os.environ["EC_REDIS_URL"], protocol=2) as client:
+        try:
+            client.hset(base + ":meta", mapping={"status": "running", "depth": 0})
+            client.xadd(key, {"value": 1}, id="1-0")
+            client.xadd(key, {"value": 2}, id="2-0")
+            client.xgroup_create(key, "parsers", "1-1")
+            assert json.loads(client.eval(SAMPLE, 1, base))["pages_lag"] is None
+            client.xgroup_setid(key, "parsers", "0-0", entries_read=0)
+            assert json.loads(client.eval(SAMPLE, 1, base))["pages_lag"] == 2
+            client.xreadgroup("parsers", "worker", {key: ">"}, count=2)
+            pending = json.loads(client.eval(SAMPLE, 1, base))
+            assert (pending["pages_lag"], pending["pages_pel"]) == (0, 2)
+        finally:
+            client.delete(base + ":meta", key)

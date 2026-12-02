@@ -20,6 +20,7 @@ from elasticcrawler.simweb.audit import export_truth
 from elasticcrawler.simweb.model import Config
 
 ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = Path(__file__).with_name("p7_compose_probe.lua").read_text(encoding="utf-8")
 
 CONDITIONS = {
     "E1": {"formal": 4},
@@ -104,7 +105,10 @@ class Trial:
         return self.docker("exec", self.redis_id, "redis-cli", "-e", "--raw", *args)
 
     def probe(self, session=""):
-        return json.loads(self.redis("EVAL", PROBE, "1", self.prefix, session))
+        # P4's targeted probe enumerates the frozen worker's precise PEL identities.
+        return json.loads(
+            self.redis("EVAL", PROBE if session else SAMPLE, "1", self.prefix, session)
+        )
 
     def image_ids(self):
         images = {}
@@ -342,7 +346,11 @@ class Trial:
                 while True:
                     state = self.probe()
                     point = {k: v for k, v in state.items() if k not in ("hit", "held", "members")}
-                    point["pages_backlog"] = point["pages_lag"] + point["pages_pel"]
+                    point["pages_backlog"] = (
+                        point["pages_lag"] + point["pages_pel"]
+                        if point["pages_lag"] is not None
+                        else None
+                    )
                     point["members"] = state["members"]
                     samplings.append(point)
                     trace.write(json.dumps(point) + "\n")
@@ -371,6 +379,10 @@ class Trial:
                 raise RuntimeError(f"resource sampler failed: {errors}")
             if state["status"] != "completed" or self.docker("wait", coord) != "0":
                 raise RuntimeError(f"unsuccessful coordinator or run: {state['status']}")
+            if any(
+                state[k] != 0 for k in ("frontier_lag", "frontier_pel", "pages_lag", "pages_pel")
+            ):
+                raise ValueError("terminal consumer-group lag/PEL must be measurable and zero")
             # Preserve workers' final metric flush before querying SQL/Redis exports.
             ids = self.compose("ps", "--all", "-q", "fetcher", "parser").splitlines()
             killed = {e["container"] for e in faults}
@@ -467,7 +479,12 @@ class Trial:
                 workers_fetching=len(terminal["postgres"]["fetcher_tasks"]),
                 workers_parsing=len(terminal["postgres"]["parser_tasks"]),
                 messages_replayed=distributed["worker_replays"],
-                pages_backlog_peak=max(p["pages_backlog"] for p in samplings),
+                pages_backlog_peak=max(
+                    p["pages_backlog"] for p in samplings if p["pages_backlog"] is not None
+                ),
+                unknown_lag_samples=sum(
+                    p["frontier_lag"] is None or p["pages_lag"] is None for p in samplings
+                ),
             )
             return {"metrics": metrics, "valid": True, "evidence": evidence, "run_id": self.run_id}
         finally:
