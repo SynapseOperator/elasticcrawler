@@ -199,6 +199,7 @@ def run_trial(run, condition, revision, output, natural=False):
     sampled_resources = [
         json.loads(line) for line in (output / "resources.jsonl").read_text("utf8").splitlines()
     ]
+    pod_inventory = {r["at_ms"]: r["pods"] for r in rows}
     for role in ("parser", "fetcher", "redis", "postgres", "simweb"):
         for field, suffix, scale in (
             ("cpu_nanocores", "cpu_cores", 1e9),
@@ -207,15 +208,17 @@ def run_trial(run, condition, revision, output, natural=False):
             totals = []
             for sample in sampled_resources:
                 if start <= sample["at_ms"] <= close:
-                    readings = [
-                        pod[field]
-                        for name, pod in sample["pods"].items()
-                        if name.startswith(role + "-")
+                    expected = [
+                        name
+                        for name, pod in pod_inventory[sample["at_ms"]].items()
+                        if pod["role"] == role and pod["phase"] not in ("Succeeded", "Failed")
                     ]
+                    readings = [sample["pods"].get(name, {}).get(field) for name in expected]
                     if readings and all(v is not None for v in readings):
                         totals.append(sum(readings) / scale)
             metrics[f"{role}_{suffix}_sample_peak"] = max(totals, default=None)
             metrics[f"{role}_{suffix}_sample_mean"] = statistics.fmean(totals) if totals else None
+            metrics[f"{role}_{suffix}_complete_samples"] = len(totals)
     if condition == "elastic":
         scaling = scale_summary(rows)
         save(output / "autoscale.json", scaling)
