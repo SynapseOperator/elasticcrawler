@@ -36,6 +36,12 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--parser-mode", choices=["thread", "process"], default="thread")
     create.add_argument("--parser-workers", type=int, default=4)
     create.add_argument("--prefetch", type=int, default=8)
+    create.add_argument(
+        "--demo-parser-delay-ms",
+        type=int,
+        default=0,
+        help="experiment only: delay each delivered Parser batch, keeping heartbeats active",
+    )
     create.add_argument("--concurrency", type=int, default=8)
     create.add_argument("--per-host", type=int, default=2)
     create.add_argument("--rate", type=float, default=30)
@@ -124,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
                     cli.error("automatic recovery requires a partitioned run")
                 if args.automatic_recovery and args.prefetch > 4096:
                     cli.error("automatic recovery supports a maximum Parser prefetch of 4096")
+                if args.demo_parser_delay_ms and (
+                    not args.automatic_recovery or not 0 < args.demo_parser_delay_ms <= 30000
+                ):
+                    cli.error("demo parser delay requires automatic recovery and 1–30000 ms")
                 config = {
                     "schema_version": 1,
                     "profile": profile,
@@ -146,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
                     },
                 }
                 if args.partitions > 1:
+                    if args.demo_parser_delay_ms:
+                        config["demo_parser_delay_ms"] = args.demo_parser_delay_ms
                     if args.automatic_recovery:
                         config["automatic_recovery"] = True
                         network["observe_requests"] = True
@@ -249,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "heartbeat_ms": config["heartbeat_ms"],
                                     "member_ttl_ms": config["member_ttl_ms"],
                                     "drain_ms": config["drain_ms"],
+                                    "demo_delay_ms": config.get("demo_parser_delay_ms", 0),
                                 }
                                 if config.get("automatic_recovery")
                                 else {}
