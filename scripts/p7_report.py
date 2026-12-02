@@ -289,11 +289,14 @@ def evaluation(data, env, zh, figs):
         )
     )
     io = []
+    faster = {"async": [], "thread": []}
     for c in (10, 50, 200, 500):
         av = field("E2A", f"io-async-{c}", "throughput_per_second")
         tv = field("E2A", f"io-thread-{c}", "throughput_per_second")
         if av is not None and tv:
             io.append(f"{c}: {av / tv:.3f}×")
+            if av != tv:
+                faster["async" if av > tv else "thread"].append(str(c))
     if io:
         a(
             t(
@@ -304,6 +307,13 @@ def evaluation(data, env, zh, figs):
             + t(
                 ". Read these alongside achieved concurrency, success rates and server load. The HTTP/1.0 thread-per-request origin can impose a ceiling shared by both clients.",
                 "。判断收益时应同时看实际并发、成功率与靶场负载。HTTP/1.0 和靶场逐请求线程模型会限制两种客户端。",
+            )
+        )
+    if faster["async"] and faster["thread"]:
+        a(
+            t(
+                f"The observed throughput ranking changed with the budget. Async had the higher mean at {', '.join(faster['async'])}, while the thread pool led at {', '.join(faster['thread'])}. At the largest budget of 500 the mean achieved peak was {value('E2A', 'io-async-500', 'peak_http')} concurrent requests for async and {value('E2A', 'io-thread-500', 'peak_http')} for threads. The corresponding mean successful-response P95s were {value('E2A', 'io-async-500', 'p95_seconds', 1000)} and {value('E2A', 'io-thread-500', 'p95_seconds', 1000)} ms. These runs jointly measure client scheduling, HTTP libraries, local TCP, host budgets and the shared origin. They do not identify a single cause of the crossover.",
+                f"平均吞吐的领先方向随并发预算发生变化。预算为 {', '.join(faster['async'])} 时异步领先，为 {', '.join(faster['thread'])} 时线程池领先。在预算 500 下，两者实际峰值并发的轮间均值分别为 {value('E2A', 'io-async-500', 'peak_http')} 和 {value('E2A', 'io-thread-500', 'peak_http')}；成功响应的 P95 延迟均值分别为 {value('E2A', 'io-async-500', 'p95_seconds', 1000)} 和 {value('E2A', 'io-thread-500', 'p95_seconds', 1000)} ms。客户端调度、HTTP 库、本机 TCP、Host 约束和靶场共同参与，本组对照没有分离出性能转折的单一原因。",
             )
         )
     a(
