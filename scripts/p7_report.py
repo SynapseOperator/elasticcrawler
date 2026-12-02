@@ -449,8 +449,8 @@ def evaluation(data, env, zh, figs):
     )
     a(
         t(
-            "Latency columns are cumulative from the pre-injection Redis timestamp. The freeze-confirmed and kill-confirmed timestamps bound the injection interval. Per-run recovery records name the original and successor and contain the matching claim/completion events. A possible repeated HTTP fetch remains independent of duplicate SQL outcomes.",
-            "各时间列均从故障前 Redis 采样起算。冻结确认和终止确认时间给出注入区间。每轮恢复记录含原会话、接管者及配对的认领和完成事件。物理网络请求可能重做，SQL 的重复记录单独核验。",
+            "The Fetcher checkpoint holds a delivered Frontier entry before its HTTP call. The Parser checkpoint holds a delivered Pages entry before persistence. Other in-flight work can finish or be interrupted. Latencies start at the pre-injection Redis sample. The subsequent freeze-confirmed and kill-confirmed timestamps record the injection interval. Recovery records name the original and successor and contain paired claim and completion events. SimWeb measures duplicate physical requests independently of SQL.",
+            "Fetcher 同步点位于 Frontier 已交付、目标 HTTP 调用尚未开始时。Parser 同步点位于 Pages 已交付、事务写入尚未开始时。同节点其他在途任务仍可能被中断。各时间列均从故障前 Redis 采样起算，另存冻结确认和终止确认时间。每轮记录含原会话、接管者及配对的认领和完成事件，SimWeb 独立计数重复物理请求。",
         )
     )
     for role in ("fetcher", "parser"):
@@ -614,6 +614,7 @@ def evaluation(data, env, zh, figs):
         )
     )
     elastic = field("E6", "elastic", "desired_observation_seconds")
+    auto_time = field("E6", "elastic", "business_seconds")
     fixed = field("E6", "fixed-4", "desired_observation_seconds")
     if elastic is not None and fixed:
         a(
@@ -624,7 +625,6 @@ def evaluation(data, env, zh, figs):
         )
         one_time = field("E6", "fixed-1", "business_seconds")
         four_time = field("E6", "fixed-4", "business_seconds")
-        auto_time = field("E6", "elastic", "business_seconds")
         if one_time and four_time and auto_time is not None:
             a(
                 t(
@@ -704,12 +704,34 @@ def evaluation(data, env, zh, figs):
             )
     a(mdplots("E7"))
     a(t("## Cross-study interpretation", "## 综合讨论"))
-    a(
-        t(
-            "Compare within each experiment. E1 establishes correctness under fixed conditions. E2 isolates request and parsing work. E3 includes storage, coordination and delivery. E4 measures recovery of a specific original message, while E5 measures partition ownership. E6 adds a time-dependent resource decision. E7 isolates a decision where a space saving can have a measurable correctness cost.",
-            "E1 在固定条件下检验正确性。E2 分离网络和解析开销，E3 纳入共享存储与协调代价。E4 追踪具体原交付的恢复，E5 计算分区权限迁移。E6 在运行过程中调整资源，E7 让空间优化直接影响 URL 准入。因果解释应建立在各自实验内的对照上。",
+    if e1 and field("E7B", "p01", "missing_pages") is not None:
+        a(
+            t(
+                f"**Coverage requirements determine admission policy.** E1 reproduced every page across {len(e1)} distributed exact runs. In the smaller E7 traversal, exact admission missed {value('E7B', 'exact', 'missing_pages')} pages on average and the 1% filter missed {value('E7B', 'p01', 'missing_pages')}. The filter saves memory on a membership key, at the cost measured by this graph's actual HTTP discovery paths.",
+                f"**覆盖要求影响准入策略。** E1 的 {len(e1)} 轮分布式精确爬取均覆盖全图。E7 的较小靶场上，精确准入平均遗漏 {value('E7B', 'exact', 'missing_pages')} 页，目标 1% 的过滤器遗漏 {value('E7B', 'p01', 'missing_pages')} 页。节省的是成员判断所用 Redis 键的空间，覆盖损失由图上实际可用的 HTTP 发现路径决定。",
+            )
         )
-    )
+    if (
+        field("E5R", "resize", "growth_settlement_ms") is not None
+        and field("E4", "fetcher", "drain_ms") is not None
+    ):
+        a(
+            t(
+                f"**Graceful changes and failures require different budgets.** After a planned 4→5 assignment, actual leases settled in {value('E5R', 'resize', 'growth_settlement_ms', 0.001)} s on average. After a Fetcher kill, the original deliveries finished in {value('E4', 'fetcher', 'drain_ms', 0.001)} s after fault injection. These clocks start at different protocol events. A planned transfer avoids the membership and lease expiry waits involved in recovering an abrupt failure.",
+                f"**计划扩容与异常接管需要不同的时间预算。** 4→5 计划分配发布后，实际租约平均 {value('E5R', 'resize', 'growth_settlement_ms', 0.001)} 秒完成交接。强杀 Fetcher 后，原交付平均在注入后 {value('E4', 'fetcher', 'drain_ms', 0.001)} 秒全部完成。两组计时起点不同，计划交接允许原节点主动释放，异常接管还涉及成员和租约有效期限。",
+            )
+        )
+    if (
+        field("E3", "n8", "parallel_efficiency") is not None
+        and elastic is not None
+        and auto_time is not None
+    ):
+        a(
+            t(
+                f"**Capacity has a measurable time cost.** E3's eight worker pairs used {value('E3', 'n8', 'parallel_efficiency', 100)}% of ideal linear efficiency on a shared machine. Under E6's distinct delayed-parser workload, KEDA used {fmt(elastic)} desired replica·s and finished in {fmt(auto_time)} s. Decisions about capacity need both elapsed time and occupied replicas. Comparing the two deployments' raw throughput would mix different workloads and budgets.",
+                f"**容量选择同时涉及时间与资源。** E3 在共享主机上的 8 组节点达到理想线性效率的 {value('E3', 'n8', 'parallel_efficiency', 100)}%。另在 E6 的解析延迟负载下，KEDA 占用 {fmt(elastic)} 个期望副本秒，业务耗时 {fmt(auto_time)} 秒。部署选择须同时考虑完成时间与容量占用，两组数据使用不同工作负载与资源预算。",
+            )
+        )
     a(t("## Limitations and threats to validity", "## 局限与有效性威胁"))
     a(
         t(
