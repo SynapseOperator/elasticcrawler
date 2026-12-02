@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 from urllib.parse import urlencode
 
 from p6 import LABEL, OUT, guard_cluster, kubectl, namespace
@@ -18,11 +19,18 @@ def verify(run_id, *, require_hpa=False):
         url = f"/api/v1/namespaces/{ns}/services/http:{name}:{port}/proxy/{path}"
         return json.loads(kubectl("get", "--raw", url, ns=ns))
 
-    targets = service("prometheus", 9090, "api/v1/targets")["data"]["activeTargets"]
-    health = {t["labels"]["job"]: t["health"] for t in targets}
-    assert all(
-        health.get(job) == "up" for job in ("elasticcrawler", "elasticcrawler-kube", "prometheus")
-    ), health
+    deadline = time.monotonic() + 45
+    while True:
+        targets = service("prometheus", 9090, "api/v1/targets")["data"]["activeTargets"]
+        health = {t["labels"]["job"]: t["health"] for t in targets}
+        if all(
+            health.get(job) == "up"
+            for job in ("elasticcrawler", "elasticcrawler-kube", "prometheus")
+        ):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Prometheus targets did not become healthy: {health}")
+        time.sleep(1)
     ready = service("observer", 8080, "readyz")
     assert ready["ready"], ready
     searches = service("grafana", 3000, "api/search?type=dash-db")

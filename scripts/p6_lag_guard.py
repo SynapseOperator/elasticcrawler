@@ -59,6 +59,15 @@ def main():
         time.sleep(1)
     if group["last-delivered-id"] != "0-0" or group["pending"] != 0 or group["consumers"] != 0:
         raise RuntimeError("source group must be pristine before the cursor calibration")
+    statuses = c.redis(
+        "EVAL",
+        "local r={}; for _,e in ipairs(redis.call('XRANGE',KEYS[1],'-','+','COUNT',2)) do "
+        "for i=1,#e[2],2 do if e[2][i]=='status' then table.insert(r,e[2][i+1]) end end end; return r",
+        "1",
+        key,
+    ).splitlines()
+    if statuses != ["200", "200"]:
+        raise ValueError(f"Expected two successful seed responses, received {statuses}")
     # Snapshot real stream entries and the untouched group before changing the
     # cursor in this disposable run. No application Parser has started.
     backup = key + ":before-probe"
@@ -85,9 +94,9 @@ def main():
                 raise TimeoutError("Prometheus still exposes a known lag")
             time.sleep(1)
         apply([auth, scaled], ns)
-        c.call(
-            "wait", "--for=condition=Ready", "scaledobject/elasticcrawler-parser", "--timeout=90s"
-        )
+        # A deliberately unavailable metric can set ScaledObject Ready=False.
+        # The HPA object itself provides the observation boundary for this test.
+        c.call("wait", "--for=create", "hpa/" + HPA, "--timeout=90s")
         metric_names = [
             m["external"]["metric"]["name"] for m in c.obj("get", "hpa/" + HPA)["spec"]["metrics"]
         ]
@@ -122,6 +131,16 @@ def main():
         if time.monotonic() >= deadline:
             raise TimeoutError("HPA did not allow a scale-down after restoring measurable lag")
         time.sleep(2)
+    evidence = {
+        "measurable_group": groups(),
+        "metrics_after_restore": [c.external(name) for name in metric_names],
+        "deployment_replicas": 1,
+        "hpa": c.obj("get", "hpa/" + HPA)["status"],
+        "hpa_events": c.obj(
+            "get", "events", "--field-selector=involvedObject.kind=HorizontalPodAutoscaler"
+        )["items"],
+    }
+    (out / "lag-restored.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
     parser["spec"]["replicas"] = 1
     apply([parser], ns)
     print(

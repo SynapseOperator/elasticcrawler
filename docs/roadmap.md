@@ -8,7 +8,7 @@
 | P3 | 64 Host partitions, consistent hashing, live membership and fenced leases | Live join and drain, expired-owner refusal, complete SQL export comparison, measured migration versus modulo |
 | P4 | Automatic Frontier and Pages recovery, Parser sessions, outbox inspection and fault-aware closure | Real Worker kills, pause/resume, Coordinator restart and complete reconciliation. [Operator guide and evidence](fault-recovery.md) |
 | P5 | Read-only console, Prometheus and five provisioned Grafana dashboards | Inspect seeded work, partition handoff, real Worker failures, backlog and scored SQL exports. [Reproduce the monitoring trials](demo.md) |
-| P6 | Kubernetes workloads and KEDA | Scale-out and graceful scale-in with pending work |
+| P6 | Kubernetes workloads and KEDA | Observe external metrics, Pod readiness, application membership, actual message processing and full SQL reconciliation. [Local cluster](kubernetes.md) |
 | P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
 | P8 | Consolidation, technical report and demonstration | Independent reproduction from a clean checkout |
 
@@ -23,7 +23,7 @@ Only the self-hosted SimWeb target is eligible for load testing. Record configur
 | E3 | Scale Fetcher and Parser replicas | Throughput, speedup, parallel efficiency |
 | E4 | Interrupt a worker mid-delivery | Time to reclaim, duplicates and missing pages |
 | E5 | Add a member to the partition owners | Moved partitions under consistent and modulo hashing |
-| E6 | Inject seeds and drain the parse queue | Lag, PEL, replica curve and scaling delay |
+| E6 | Burst from sealed initial seeds; compare fixed and elastic Parser capacity | Lag, PEL, replica curve and scaling delay |
 | E7 | Exact set versus Bloom configurations | Memory, observed false positives and missed targets |
 
 P0 establishes the target graph. P1 checks HTTP coverage and edge fidelity on the 48-page and 2,400-page profiles. P2 adds a 160,000-page distributed acceptance run and compares every persisted source/destination pair. P3 keeps that scoring protocol and varies Fetcher membership during separate rebalance trials. The small profile remains the routine CI target. P7 repeats experimental conditions to measure variation. [Distributed runs and evidence](distributed.md)

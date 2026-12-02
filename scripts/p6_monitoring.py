@@ -131,6 +131,8 @@ def component(
         container["command"] = command
     if args:
         container["args"] = args
+    if name in {"observer", "replica-observer"}:
+        container["securityContext"]["readOnlyRootFilesystem"] = True
     pod = {
         "automountServiceAccountToken": bool(account),
         "securityContext": {"fsGroup": user, "seccompProfile": {"type": "RuntimeDefault"}},

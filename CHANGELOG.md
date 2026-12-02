@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased — P5
+## Unreleased — P6
+
+- Added an isolated kind deployment, run-scoped Secrets, durable stores, one-shot initialization, coordination and independently scored exports.
+- Added Parser autoscaling from native Redis Streams lag and pending metrics, Pod lifecycle handling and a provisioned Grafana replica dashboard.
+
+## P5
 
 - Added a read-only Observer with source freshness, bounded event queries, Worker and lease details, a 64-partition console and access to independently scored runs.
 - Added optional Compose services for Prometheus and Grafana, five provisioned dashboards, alert rules and a runner for monitored crawls, live resizing, Worker faults and monitoring outages.

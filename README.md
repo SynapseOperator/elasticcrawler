@@ -94,6 +94,14 @@ The formal profile contains 200 hosts and 160,000 pages, each with 10–30 outgo
 
 ## Roadmap
 
-P1–P5 provide the local baseline, distributed crawling, live partition handoffs, automatic Worker recovery and monitoring. P6 targets Kubernetes and KEDA. P7 covers seven quantitative experiments and P8 packages the report and demonstration. [Fault recovery and measurements](docs/fault-recovery.md) · [Roadmap](docs/roadmap.md)
+P1–P5 provide the local baseline, distributed crawling, live partition handoffs, automatic Worker recovery and monitoring. P6 deploys the crawler to Kubernetes and uses KEDA to scale Parser replicas from real Redis Streams lag and pending deliveries. [Run on kind](docs/kubernetes.md) · [Autoscaling](docs/autoscaling.md) P7 covers seven quantitative experiments and P8 packages the report and demonstration. [Fault recovery and measurements](docs/fault-recovery.md) · [Roadmap](docs/roadmap.md)
 
 Use the contribution guide to report a bug or propose a change. Original project code and documentation use the MIT license. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+
+## Kubernetes autoscaling
+
+In the 2,400-page run shown here, the HPA raised Parser capacity from one Pod to four. Three new Parser sessions processed deliveries. When work drained, capacity returned to one. All 48,002 edges matched the independent oracle.
+
+![Observed Parser replicas, sessions, Pages lag and pending work](docs/images/keda-autoscaling.png)
+
+[Pods · ScaledObject · HPA](docs/images/kubernetes-run.png)

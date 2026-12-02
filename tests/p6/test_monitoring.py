@@ -69,6 +69,7 @@ def test_namespace_monitoring_uses_scoped_identity_and_real_dashboard_inputs():
         pod = manifests[("Deployment", name)]["spec"]["template"]["spec"]
         assert pod["automountServiceAccountToken"] is False
     pod = manifests[("Deployment", "observer")]["spec"]["template"]["spec"]
+    assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
     assert pod["volumes"][0]["persistentVolumeClaim"]["readOnly"]
     env = {e["name"]: e for e in pod["containers"][0]["env"]}
     for key in ("PGPASSWORD", "EC_REDIS_PASSWORD"):
