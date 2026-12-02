@@ -40,6 +40,18 @@ jobs:
         run: |
           .venv/bin/python -m pip install -r experiments/requirements-analysis.txt
           .venv/bin/python scripts/p7_publish.py redraw
+      - name: Check supplementary lease safety and generate the expected mutation witnesses
+        run: |
+          mkdir -p artifacts/p7-1/formal
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o artifacts/p7-1/formal/tlc.jar
+          python formal/lease-fencing/check.py --jar artifacts/p7-1/formal/tlc.jar --output artifacts/p7-1/formal/ci
+      - name: Redraw supplementary comparisons from the published observations
+        run: |
+          .venv/bin/python scripts/p7_supplementary.py check-public
+          .venv/bin/python scripts/p71_pg_report.py --from-public
+          .venv/bin/python scripts/p71_fault_tables.py --from-public
+          .venv/bin/python scripts/p71_ttl.py --from-public
+          .venv/bin/python scripts/p7_supplementary.py redraw
       - name: Export and traverse the small fixture
         run: make truth
       - name: Validate Compose configuration

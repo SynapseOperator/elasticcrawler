@@ -175,3 +175,63 @@ def test_lost_commit_reply_reads_real_committed_transaction(db, monkeypatch):
     result = db.persist(page, parsed, "p")
     assert result.links == parsed.links and db.pending_count(run_id) == 1
     assert db.stats(run_id)["pages"] == db.stats(run_id)["edges"] == 1
+
+
+def test_batch_is_atomic_and_reuses_first_commit_under_reverse_order_replays(db):
+    run_id = new_run(db)
+    page, parsed = fetched(run_id)
+    other_url = URL + "/second"
+    other = replace(page, canonical_url=other_url, task_id=task_id(run_id, other_url))
+    rows = sorted([(page, parsed), (other, parsed)], key=lambda item: item[0].task_id)
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        db.persist_batch([rows[0], (rows[1][0], replace(parsed, links=(None,)))], "rolled-back")
+    assert db.stats(run_id)["outbox"] == db.stats(run_id)["edges"] == db.stats(run_id)["pages"] == 0
+    barrier = threading.Barrier(2, timeout=5)
+
+    def submit(i):
+        variant = replace(parsed, links=(URL + f"/winner-{i}",))
+        sequence = rows if i else list(reversed(rows))
+        barrier.wait()
+        return db.persist_batch([(p, variant) for p, _ in [*sequence, sequence[0]]], f"p-{i}")
+
+    with ThreadPoolExecutor(2) as pool:
+        a, b = list(pool.map(submit, [0, 1]))
+    assert a[0].task_id == rows[1][0].task_id and b[0].task_id == rows[0][0].task_id
+    assert a[0] == a[-1] == b[1] and a[1] == b[0] == b[-1]
+    assert a[0].links == a[1].links
+    stats = db.stats(run_id)
+    assert stats["outbox_pending"] == stats["outbox"] == stats["edges"] == stats["pages"] == 2
+    assert len(stats["parser_tasks"]) == 1
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["reply-lost", "rollback-with-prior-winner"])
+def test_indeterminate_batch_confirms_every_identity(db, monkeypatch, commit):
+    run_id = new_run(db)
+    page, parsed = fetched(run_id)
+    url = URL + "/second"
+    other = replace(page, canonical_url=url, task_id=task_id(run_id, url))
+    rows = [(page, parsed), (other, parsed)]
+    db.persist(page, parsed, "prior")
+    connect = db.pool.connection
+    injected = False
+
+    @contextmanager
+    def connection():
+        nonlocal injected
+        first = not injected
+        injected = True
+        with connect() as conn:
+            yield conn
+            if first and not commit:
+                raise psycopg.OperationalError("interrupted before commit")
+        if first:
+            raise psycopg.OperationalError("lost commit reply")
+
+    monkeypatch.setattr(db.pool, "connection", connection)
+    if commit:
+        assert [r.task_id for r in db.persist_batch(rows, "p")] == [page.task_id, other.task_id]
+        assert db.stats(run_id)["pages"] == 2
+    else:
+        with pytest.raises(psycopg.OperationalError, match="interrupted before commit"):
+            db.persist_batch(rows, "p")
+        assert db.stats(run_id)["pages"] == 1 and db.lookup(run_id, other.task_id) is None

@@ -192,6 +192,10 @@ parser 的故障检测平均耗时 9.568 秒。新授权与检测事件之间的
 
 其他过期数按遭遇非计划失效的不同会话计数。该对照无法给出生产环境中误判概率，也无法分离两个有效期的独立影响。Redis 命令率同时包含控制面与数据面。逐轮记录保留故障注入与接管证据。 [TTL trials](../experiments/results/e4-ttl-trials.csv) · [TTL summary](../experiments/results/e4-ttl-summary.csv)
 
+**P7.1 对上述九轮的时序复核。** 成员授权到期后 42–247 ms，Redis 事件才记录失效。对应旧租约到期后 4–252 ms，继任者获得新授权。下图追踪故障时已在 PEL 的交付直至完成，沿用原 P7 样本数。[重建时间戳与推断条件](../experiments/supplementary/results/ttl-analysis.md)
+
+![P7.1 重建的租约到期与原始交付完成时间](../experiments/supplementary/results/ttl-timeline.png)
+
 ## E5　一致性哈希迁移与均衡
 
 **研究问题**　需要搬迁多少分区处理权？分区数量均匀时实际工作量是否也均匀？

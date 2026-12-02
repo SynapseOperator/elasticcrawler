@@ -192,6 +192,10 @@ Mean time to complete all original deliveries was 10.335 s with short expiry per
 
 Other expirations count distinct sessions outside the intentionally killed one. These observations cannot estimate a production false-expiry probability or separate the member timeout from the partition timeout. Redis command rate includes both control and data work. Detailed trial values retain the injection and recovery evidence. [TTL trials](../experiments/results/e4-ttl-trials.csv) · [TTL summary](../experiments/results/e4-ttl-summary.csv)
 
+**P7.1 secondary analysis of these same nine trials.** Redis recorded member expiry 42–247 ms after the nominal member deadline. Successors acquired the examined leases 4–252 ms after their deadlines. The plot follows original pending entries through to completion and retains the original P7 sample counts. [Reconstructed timestamps and assumptions](../experiments/supplementary/results/ttl-analysis.md)
+
+![P7.1 reconstruction of authorization expiry and completion of the original deliveries](../experiments/supplementary/results/ttl-timeline.png)
+
 ## E5. Ownership migration and balance
 
 **Question**　How much ownership moves, and is balanced partition count enough?

@@ -10,6 +10,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import psycopg
 import pytest
 from redis import Redis
 
@@ -17,6 +18,7 @@ from elasticcrawler.distributed import workers
 from elasticcrawler.distributed.contracts import Page
 from elasticcrawler.distributed.ownership import Ownership
 from elasticcrawler.distributed.parser_recovery import ParserRecovery
+from elasticcrawler.distributed.persist_study import PersistStudy
 from elasticcrawler.distributed.ring import host_partition
 from elasticcrawler.distributed.storage import Storage
 from elasticcrawler.distributed.streams import LeaseLost, Streams
@@ -144,6 +146,144 @@ def test_stale_sql_writer_racing_a_new_grant(stores, monkeypatch):
     snap = s.snapshot()
     assert snap["pages_pending"] == 0 and snap["succeeded"] == 1 and snap["admitted"] == 3
     assert snap["outstanding"] == 2 and snap["status"] == "running"
+
+
+def test_batch_outbox_recovers_after_prior_parser_loses_its_grant(stores, monkeypatch):
+    streams, db, leases = stores
+    streams.admit([SEED, SEED + "-other"])
+    streams.seal()
+    publish(streams, leases, 2)
+    old, new = ParserRecovery(streams), ParserRecovery(streams)
+    assert old.register("one", "old", 30000) and new.register("two", "new", 30000)
+    deliveries, _ = old.read("one", "old", 2)
+    committed = threading.Event()
+    release_reply = threading.Event()
+    persist = db.persist_batch
+
+    def gated(items, parser):
+        results = persist(items, parser)
+        committed.set()
+        assert release_reply.wait(10)
+        return results
+
+    monkeypatch.setattr(db, "persist_batch", gated)
+
+    async def run():
+        with ThreadPoolExecutor(2) as executor:
+            study = PersistStudy(db, "old", 2, 100)
+            stale = asyncio.gather(
+                *(
+                    workers.process_page(
+                        streams, db, mid, page, "old", executor, epoch=epoch, study=study
+                    )
+                    for mid, page, epoch in deliveries
+                ),
+                return_exceptions=True,
+            )
+            try:
+                assert await asyncio.to_thread(committed.wait, 5)
+                snap = streams.snapshot()
+                assert snap["succeeded"] == 0 and snap["pages_pending"] == 2
+                stats = db.stats(streams.run_id)
+                assert stats["pages"] == stats["edges"] == stats["outbox_pending"] == 2
+                old.leave("one", "old")
+                claimed, count = new.read("two", "new", 2)
+                assert count == 2 and {r[0] for r in claimed} == {r[0] for r in deliveries}
+                release_reply.set()
+                for result in await stale:
+                    assert isinstance(result, LeaseLost)
+                assert streams.snapshot()["succeeded"] == 0
+                assert study.metrics["transaction_sizes"] == {2: 1}
+                result = await asyncio.gather(
+                    *(
+                        workers.process_page(streams, db, mid, page, "new", executor, epoch=epoch)
+                        for mid, page, epoch in claimed
+                    )
+                )
+                assert all(result)
+            finally:
+                release_reply.set()
+                await stale
+
+    asyncio.run(asyncio.wait_for(run(), 15))
+    assert db.stats(streams.run_id)["parser_tasks"] == {"old": 2}
+    assert db.pending_count(streams.run_id) == 0
+    snap = streams.snapshot()
+    assert (
+        snap["pages_pending"],
+        snap["parser_bindings"],
+        snap["succeeded"],
+        snap["outstanding"],
+    ) == (0, 0, 2, 2)
+
+
+def test_rolled_back_batch_retains_both_deliveries_until_replay(stores, monkeypatch):
+    streams, db, leases = stores
+    streams.admit([SEED, SEED + "-other"])
+    streams.seal()
+    publish(streams, leases, 2)
+    old, new = ParserRecovery(streams), ParserRecovery(streams)
+    assert old.register("one", "first", 30_000) and new.register("two", "second", 30_000)
+    deliveries, _ = old.read("one", "first", 2)
+    insert = db._insert_page
+    wrote_row = False
+
+    def interrupt(conn, page, parsed, parser):
+        nonlocal wrote_row
+        result = insert(conn, page, parsed, parser)
+        if not wrote_row:
+            wrote_row = True
+            raise psycopg.OperationalError("interrupted after SQL inserts")
+        return result
+
+    monkeypatch.setattr(db, "_insert_page", interrupt)
+
+    async def replay():
+        with ThreadPoolExecutor(2) as executor:
+            study = PersistStudy(db, "first", 2, 100)
+            outcomes = await asyncio.gather(
+                *(
+                    workers.process_page(
+                        streams, db, mid, page, "first", executor, epoch=epoch, study=study
+                    )
+                    for mid, page, epoch in deliveries
+                ),
+                return_exceptions=True,
+            )
+            assert wrote_row and all(isinstance(e, psycopg.OperationalError) for e in outcomes)
+            stats = db.stats(streams.run_id)
+            assert stats["pages"] == stats["edges"] == stats["outbox"] == 0
+            snap = streams.snapshot()
+            assert (snap["admitted"], snap["succeeded"], snap["outstanding"]) == (2, 0, 2)
+            assert snap["pages_pending"] == snap["parser_bindings"] == 2
+            old.leave("one", "first")
+            claimed, recovered = new.read("two", "second", 2)
+            assert recovered == 2 and {r[0] for r in deliveries} == {r[0] for r in claimed}
+            assert all(r[2] > 1 for r in claimed)
+            study = PersistStudy(db, "second", 2, 100)
+            assert all(
+                await asyncio.gather(
+                    *(
+                        workers.process_page(
+                            streams, db, mid, page, "second", executor, epoch=epoch, study=study
+                        )
+                        for mid, page, epoch in claimed
+                    )
+                )
+            )
+            assert study.metrics["transaction_sizes"] == {2: 1}
+
+    asyncio.run(asyncio.wait_for(replay(), 12))
+    stats = db.stats(streams.run_id)
+    assert stats["pages"] == stats["edges"] == stats["outbox"] == 2
+    assert stats["outbox_pending"] == 0 and stats["parser_tasks"] == {"second": 2}
+    snap = streams.snapshot()
+    assert (
+        snap["pages_pending"],
+        snap["parser_bindings"],
+        snap["admitted"],
+        snap["outstanding"],
+    ) == (0, 0, 4, 2)
 
 
 def test_healthy_parser_blocked_on_sql_and_bounded_drain(stores):

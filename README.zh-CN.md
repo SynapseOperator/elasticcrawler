@@ -111,3 +111,5 @@ P1–P5 支持单节点基线、分布式爬取、分区交接、Worker 自动�
 三轮独立 HTTP 爬取均完整匹配 160,000 页和 3,200,474 条有向边，每页的正文长度和 SHA-256 全部一致。在独立的 20,000 页扩展实验中，同一台物理主机上的 Fetcher–Parser 从 1 对增加至 8 对时，平均吞吐从 172.51 提升至 505.31 页/秒。[逐轮数据与图表](experiments/results/README.md)
 
 七组实验覆盖全图正确性、抓取与解析性能、水平扩展、故障接管、分区迁移、KEDA 伸缩和 Bloom 去重。运行器支持按条件复跑和断点续跑，统计与出图可以直接读取原始记录。[冻结协议](experiments/protocol.md) · [复现命令](experiments/README.md) · [中文实验报告](docs/evaluation.zh-CN.md)
+
+P7.1 分别测量 PostgreSQL 提交成本、真实故障中原始交付的恢复时间，以及租约 fencing 的保护边界。补充研究有独立的协议、逐轮数据和图表。[中文补充报告](docs/supplementary-evaluation.zh-CN.md) · [复现说明](experiments/supplementary/README.md) · [协议正确性论证](docs/correctness.zh-CN.md)

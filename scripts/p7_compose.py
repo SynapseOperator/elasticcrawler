@@ -176,7 +176,7 @@ class Trial:
                 )
                 stop.wait(max(0, 5 - (time.monotonic() - stamp)))
 
-    def execute(self, experiment, condition, nodes, *, ttl=None):
+    def execute(self, experiment, condition, nodes, *, ttl=None, study=None):
         output = self.output
         profile = Config.from_file(ROOT / self.profile)
         revision = subprocess.check_output(
@@ -199,27 +199,28 @@ class Trial:
             target: f"elasticcrawler/p7-{target}:{inputs.hexdigest()[:20]}"
             for target in ("crawler", "simweb")
         }
-        save(
-            output / "compose.json",
-            {
-                "networks": {"default": {"ipam": {"config": [{"subnet": "10.235.72.0/24"}]}}},
-                "services": {
-                    "parser": {"image": tags["crawler"]},
-                    "fetcher": {"image": tags["crawler"]},
-                    "simweb": {"image": tags["simweb"]},
-                    "controller": {
-                        "image": tags["crawler"],
-                        "volumes": [
-                            {
-                                "type": "bind",
-                                "source": scratch.as_posix(),
-                                "target": "/app/artifacts/runs",
-                            }
-                        ],
-                    },
+        overlay = {
+            "networks": {"default": {"ipam": {"config": [{"subnet": "10.235.72.0/24"}]}}},
+            "services": {
+                "parser": {"image": tags["crawler"]},
+                "fetcher": {"image": tags["crawler"]},
+                "simweb": {"image": tags["simweb"]},
+                "controller": {
+                    "image": tags["crawler"],
+                    "volumes": [
+                        {
+                            "type": "bind",
+                            "source": scratch.as_posix(),
+                            "target": "/app/artifacts/runs",
+                        }
+                    ],
                 },
             },
-        )
+        }
+        if study and hasattr(study, "services"):
+            for service, options in study.services().items():
+                overlay["services"].setdefault(service, {}).update(options)
+        save(output / "compose.json", overlay)
         evidence = [
             "timings.json",
             "http.json",
@@ -321,6 +322,8 @@ class Trial:
                 "parser",
             )
             while True:
+                if time.monotonic() >= self.deadline:
+                    raise TimeoutError(f"{self.run_id}: worker readiness deadline exceeded")
                 before = self.probe()
                 members = before["members"]
                 if all(
@@ -334,6 +337,8 @@ class Trial:
             save(output / "ready.json", before)
             timings["worker_ready_seconds"] = now() - starting
             save(output / "images.json", self.image_ids())
+            if study:
+                study.ready(self)
             monitor = threading.Thread(target=resources)
             monitor.start()
             coord = self.compose(
@@ -350,6 +355,10 @@ class Trial:
             resizes = []
             with (output / "samples.jsonl").open("x", encoding="utf-8", buffering=1) as trace:
                 while True:
+                    if time.monotonic() >= self.deadline:
+                        raise TimeoutError(
+                            f"{self.run_id}: completion deadline exceeded; see samples.jsonl"
+                        )
                     state = self.probe()
                     point = {k: v for k, v in state.items() if k not in ("hit", "held", "members")}
                     point["pages_backlog"] = (
@@ -362,6 +371,8 @@ class Trial:
                     trace.write(json.dumps(point) + "\n")
                     if state["status"] != "running":
                         break
+                    if study:
+                        study.tick(self, state)
                     if experiment == "E4" and condition in {"fetcher", "parser"} and not faults:
                         if not armed and state["succeeded"] >= profile.pages * 0.2:
                             stage = "fetch_received" if condition == "fetcher" else "received"
@@ -383,7 +394,10 @@ class Trial:
             monitor.join()
             if errors:
                 raise RuntimeError(f"resource sampler failed: {errors}")
-            if state["status"] != "completed" or self.docker("wait", coord) != "0":
+            coordinator_exit = self.docker("wait", coord)
+            if study:
+                save(output / "terminal-observation.json", dict(state=state, exit=coordinator_exit))
+            if not study and (state["status"] != "completed" or coordinator_exit != "0"):
                 raise RuntimeError(f"unsuccessful coordinator or run: {state['status']}")
             if any(
                 state[k] != 0 for k in ("frontier_lag", "frontier_pel", "pages_lag", "pages_pel")
@@ -392,12 +406,15 @@ class Trial:
             # Preserve workers' final metric flush before querying SQL/Redis exports.
             ids = self.compose("ps", "--all", "-q", "fetcher", "parser").splitlines()
             killed = {e["container"] for e in faults}
+            killed.update(getattr(study, "killed_ids", ()))
             codes = self.docker("wait", *ids).splitlines()
             if any(
                 int(c) != (137 if any(full.startswith(i) for full in killed) else 0)
                 for i, c in zip(ids, codes, strict=True)
             ):
                 raise RuntimeError("unexpected worker exit status")
+            if study and hasattr(study, "closed"):
+                study.closed(self)
             started = now()
             self.compose(*self.controller, "export-run", "--output", "/app/artifacts/runs/export")
             timings["export_seconds"] = now() - started
@@ -416,6 +433,13 @@ class Trial:
             terminal = json.loads((export / "distributed-state.json").read_text("utf-8"))
             distributed = json.loads((export / "metrics.json").read_text("utf-8"))
             final = json.loads((export / "progress.jsonl").read_text("utf-8").splitlines()[-1])
+            if study and (state["status"] != "completed" or coordinator_exit != "0"):
+                truth = output / "truth.jsonl"
+                export_truth(profile, truth)
+                reconcile(export, truth)
+                raise RuntimeError(
+                    f"unsuccessful terminal state; see SQL export: {state['status']}"
+                )
             start, end = window_ms(terminal["ownership"]["events"], final, nodes)
             timings.update(
                 active_start_redis_ms=start,
@@ -458,7 +482,9 @@ class Trial:
             score = reconcile(export, truth)
             timings["reconciliation_seconds"] = now() - started
             terminal_zero = validate_terminal(score, terminal, http, self.run_id)
-            if experiment in {"E1", "E3"}:
+            if study:
+                metrics.update(study.finish(self, terminal, samplings))
+            if experiment in {"E1", "E3", "S3"}:
                 for role in ("fetcher", "parser"):
                     counts = terminal["postgres"][role + "_tasks"]
                     if len(counts) != nodes or min(counts.values(), default=0) < 1:
@@ -497,16 +523,20 @@ class Trial:
             stop.set()
             if monitor:
                 monitor.join(timeout=25)
-            # Runtime is new per trial. Retain private volumes and SQL exports for audit.
-            self.compose(
-                "--profile",
-                "distributed",
-                "down",
-                "--remove-orphans",
-                "--timeout",
-                "5",
-                timeout=160,
-            )
+            try:
+                if study and hasattr(study, "close"):
+                    study.close(self)
+            finally:
+                # Runtime is new per trial. Retain private volumes and SQL exports for audit.
+                self.compose(
+                    "--profile",
+                    "distributed",
+                    "down",
+                    "--remove-orphans",
+                    "--timeout",
+                    "5",
+                    timeout=160,
+                )
 
 
 def main():
