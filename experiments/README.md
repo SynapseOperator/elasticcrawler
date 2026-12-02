@@ -23,6 +23,8 @@ python scripts/p7.py verify
 python scripts/p7.py analyze
 ```
 
+For publication, run `python scripts/p7_publish.py pack` after the complete matrix passes. It writes compact per-attempt measurements, condition counts, summary statistics, sanitized time series and both figure formats to `experiments/results/`. To independently regenerate the figures from a checkout containing that dataset, use `python scripts/p7_publish.py redraw`. This checks every summary row and plotted coordinate without access to the private corpus, Docker or Kubernetes.
+
 `artifacts/p7/<experiment>/<condition>/r<rep>/<run_id>/` contains the command, UTC start and end, local exit evidence, a numeric result, and links to the experiment-specific raw records. Application image IDs are in the Docker or Kubernetes evidence. The Git revision in each attempt identifies the harness checkout. Changes to reporting can change the checkout revision without changing an experiment's executable or image. `trial.seed` is the graph seed or E7-A input cohort. E5 uses the graph seed only for workload weighting and uses the named membership cohort for the comparison.
 
 `formal-host-pages.json` is the 200-row per-host aggregate of the verified P6 formal SQL page export. Each E5 ownership assignment is newly computed. The aggregate can also be regenerated from a complete E1 export with `python scripts/p7_hash.py --weights-from <pages.jsonl>`. The host counts are used only for offline weighting.

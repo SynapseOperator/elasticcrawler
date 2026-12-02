@@ -37,9 +37,44 @@ STYLE = {
 }
 
 
+def timeline(root, row):
+    """Only the counters and relative Redis times required by the public study."""
+    folder = (root / row["source"]).parent
+    e4 = row["experiment_id"] == "E4"
+    origin = (
+        json.loads((folder / "faults.json").read_bytes())[0]["at_ms"]
+        if e4
+        else row["values"]["start_ms"]
+    )
+    points = []
+    with (folder / "samples.jsonl").open(encoding="utf8") as stream:
+        for line in stream:
+            s = json.loads(line)
+            counter = {"at_ms": s["at_ms"] - origin, "succeeded": s["succeeded"]}
+            if e4:
+                counter.update(pages_backlog=s["pages_backlog"], pages_pel=s["pages_pel"])
+            else:
+                counter.update(
+                    lag=s["lag"],
+                    pel=s["pel"],
+                    backlog=s["backlog"],
+                    desired=s["deployments"]["parser"]["desired"],
+                    pods=sum(
+                        p["role"] == "parser" and p["phase"] not in ("Succeeded", "Failed")
+                        for p in s["pods"].values()
+                    ),
+                    sessions=len(
+                        {node for k, node in s["members"].items() if k.startswith("parser-")}
+                    ),
+                )
+            points.append(counter)
+    return points
+
+
 class Figures:
-    def __init__(self, records, root, out):
+    def __init__(self, records, root, out, timelines=None):
         self.root, self.out = root, out
+        self.timelines = timelines
         self.records = defaultdict(list)
         for row in records:
             if row["status"] == "valid":
@@ -219,17 +254,11 @@ class Figures:
             for row in sorted(self.records[study], key=lambda r: r["replicate"]):
                 if row["condition_id"] != cond:
                     continue
-                folder = (self.root / row["source"]).parent
-                samples_path = folder / "samples.jsonl"
-                if not samples_path.is_file():
-                    raise ValueError(f"missing time series: {samples_path}")
-                samples = [
-                    json.loads(line) for line in samples_path.open(encoding="utf8") if line.strip()
-                ]
-                if study == "E4":
-                    origin = json.loads((folder / "faults.json").read_bytes())[0]["at_ms"]
-                else:
-                    origin = row["values"]["start_ms"]
+                samples = (
+                    self.timelines[row["run_id"]]
+                    if self.timelines is not None
+                    else timeline(self.root, row)
+                )
                 if len(samples) < 2:
                     continue
                 dt = [
@@ -246,23 +275,13 @@ class Figures:
                     y = []
                     prev = None
                     for s in samples:
-                        t = (s["at_ms"] - origin) / 1000
+                        t = s["at_ms"] / 1000
                         if key == "rate":
                             v = (
                                 None
                                 if prev is None or s["at_ms"] <= prev["at_ms"]
                                 else (s["succeeded"] - prev["succeeded"])
                                 / ((s["at_ms"] - prev["at_ms"]) / 1000)
-                            )
-                        elif key == "pods":
-                            v = (
-                                sum(
-                                    p["role"] == "parser"
-                                    and p["phase"] not in ("Succeeded", "Failed")
-                                    for p in s["pods"].values()
-                                )
-                                if "pods" in s
-                                else None
                             )
                         else:
                             v = s.get(key)
@@ -417,8 +436,8 @@ class Figures:
         )
 
 
-def render(records, root: Path, out: Path):
-    book = Figures(records, root, out)
+def render(records, root: Path, out: Path, timelines=None):
+    book = Figures(records, root, out, timelines)
     with plt.rc_context(STYLE):
 
         def keyed(names, metric):
