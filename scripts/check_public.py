@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 BLOCKED_SUFFIXES = {
     ".doc",
     ".docx",
+    ".pptx",
     ".pdf",
     ".pem",
     ".key",

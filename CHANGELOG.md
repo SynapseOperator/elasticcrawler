@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — P7.1
+## 0.1.0 — First teaching and research release
+
+- Added a checkout-level experiment CLI for selecting frozen trials, verifying published statistics, regenerating 19 figure pairs and invoking the bounded TLC check.
+- Organized bilingual onboarding, mechanisms and test navigation, evidence, engineering decisions and clean reproduction instructions. The release keeps the exact admission and synchronous, per-page production persistence paths.
+- Packaged the quantitative evaluation, supplementary research and operational documentation. [Bilingual release notes](docs/releases/v0.1.0.md)
+
+### P7.1
 
 - Added an isolated PostgreSQL commit factorial, run-scoped network impairment studies, and worker recovery measurements with original-delivery lineage.
 - Added protocol correctness arguments, a bounded TLA+ lease model with mutation counterexamples, and a private cross-host deployment design.

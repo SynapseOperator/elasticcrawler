@@ -50,4 +50,6 @@ Before publishing, stage the intended files, inspect `git diff --cached`, then r
 
 ## Kubernetes development
 
+Use the [documentation index](index.md) and the [checkout reproduction guide](reproduction.md) for release verification. Run `python -m experiments verify` after installing the project to recompute public statistics. Keep new evidence outside the frozen result directories. Course submission files and recordings belong in the ignored local artifacts tree.
+
 Run scoped cluster commands through `scripts/p6.py`. Use the Kubernetes workflow for real workload, migration, external-metric and SQL export checks. Local Compose remains the baseline regression environment. [Kubernetes guide](kubernetes.md)

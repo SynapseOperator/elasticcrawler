@@ -371,11 +371,12 @@ def main():
     parser.add_argument("--condition")
     parser.add_argument("--rep", type=int, choices=[1, 2, 3])
     args = parser.parse_args()
-    OUT.mkdir(parents=True, exist_ok=True)
     spec = matrix()
     targets = list(schedule(spec, args.experiment or EXPERIMENTS, args.condition, args.rep))
     if not targets:
         parser.error("no matching matrix entry")
+    if args.action != "status":
+        OUT.mkdir(parents=True, exist_ok=True)
     if args.action == "environment":
         save(OUT / "environment.json", environment())
     elif args.action == "status":

@@ -8,11 +8,11 @@ from pathlib import Path
 from statistics import mean, stdev
 
 from p4_evidence import recovery_report, save
-from p71_analysis import normalize_svg
+from p71_analysis import PUBLIC, normalize_svg
 
 ROOT = Path(__file__).resolve().parents[1]
 P7 = ROOT / "artifacts/p7"
-OUT = ROOT / "experiments/supplementary/results"
+OUT = PUBLIC
 
 
 def read(path):
