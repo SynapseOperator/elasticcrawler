@@ -99,6 +99,7 @@ class FaultStudy:
                 )
                 self.qdisc = True
             self.network["installed"] = self.qdisc_stats(t)
+            save(t.output / "network.json", self.network)
             self.network["ping"] = ping(t)
             self.network["business_start"] = self.qdisc_stats(t)
             save(t.output / "network.json", self.network)

@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 import math
 from collections import Counter, defaultdict
 from statistics import fmean, stdev
@@ -101,6 +102,8 @@ def recovery(folder, row, entries):
     check_close(len(natural), row["natural_denials"])
     if row["condition"] in {"fetcher-pause", "redis-partition"}:
         before = read(folder / "fencing-probe.json")
+        with (folder / "storage/export/pages.jsonl").open(encoding="utf-8") as source:
+            page = next(p for p in map(json.loads, source) if p["task_id"] == f["gate"]["task_id"])
         probe_ids = set()
         for phase in ("before_restore", "after_restore"):
             p = before[phase]
@@ -111,8 +114,9 @@ def recovery(folder, row, entries):
                 and p["mid"] == f["gate"]["mid"]
                 and p["session"] == f["session"]
                 and p["original_token"] == int(published[ref]["original_token"])
-                and p["body_bytes"] > 0
-                and len(p["body_sha256"]) == 64
+                and p["body_bytes"] == page["body_bytes"] > 0
+                and p["body_sha256"] == page["body_sha256"]
+                and page["fetcher"] == published[ref]["successor"]
                 and [e["operation"] for e in p["denied"]] == ["read", "renew", "publish"]
                 and all(observed_events[e["event_id"]] == e for e in p["denied"])
                 and "STALE_LEASE" in p["refused"]
@@ -193,7 +197,7 @@ def network(folder, row):
     return out
 
 
-def collect(rows):
+def collect(rows, failed):
     deliveries = defaultdict(list)
     for e in csv_rows("fault-deliveries.csv"):
         deliveries[e["run_id"]].append(e)
@@ -216,6 +220,13 @@ def collect(rows):
             check_close(r[k], http[k])
         extra = network(f, r) if r["study"] == "Net" else recovery(f, r, deliveries[r["run_id"]])
         details.append(dict(run_id=r["run_id"], **extra))
+    for r in failed:
+        f = OUT / "runs" / r["study"] / r["condition"] / f"r{r['replicate']}" / r["run_id"]
+        log = (f / "runner.log").read_text(encoding="utf-8", errors="replace")
+        diagnosis = "Unaccepted attempt; inspect retained journal and experiment log"
+        if "study.ready(self)" in log and "ValueError: incomplete ICMP measurement" in log:
+            diagnosis = "Pre-activation ICMP transmission count differed from 100; original count unavailable"
+        details.append(dict(run_id=r["run_id"], failure_observation=diagnosis))
     write_csv(PUBLIC / "fault-observations.csv", details)
 
 
@@ -226,13 +237,13 @@ def table(columns, rows):
     )
 
 
-def ss(row, key):
+def seconds(row, key):
     return f"{float(row[key]) / 1000:.3f}" if row.get(key) else "NA"
 
 
-def render(rows, dest=None):
+def render(rows, failed):
     details = {r["run_id"]: r for r in csv_rows("fault-observations.csv")}
-    if details.keys() != {r["run_id"] for r in rows}:
+    if details.keys() != {r["run_id"] for r in rows + failed}:
         raise ValueError("run identities in the public tables do not match")
     data = [{**r, **details[r["run_id"]]} for r in rows]
     fault = [r for r in data if r["study"] != "Net"]
@@ -241,6 +252,23 @@ def render(rows, dest=None):
         "# Worker faults and network treatments by trial",
         "",
         "Rows represent independent P7.1 crawls. Times in the recovery table are seconds from the last pre-injection Redis TIME observation. The confirmation interval includes the apparatus delay. A Parser obtains authority when it claims the delivery. A Fetcher receives a new lease first. The final latency ends at the last original delivery’s authorized completion. All accepted runs independently matched every body length, SHA-256 and directed edge, with zero outstanding work, PEL, delivery bindings and unpublished Outbox at closure.",
+        "",
+        f"Validated {len(rows)} independent runs from {len(rows) + len(failed)} finished attempts. The table below retains unsuccessful attempts outside the performance means.",
+        "",
+        table(
+            ["Failed condition", "Replicate", "Run ID", "Observation"],
+            [
+                [
+                    r["condition"],
+                    r["replicate"],
+                    r["run_id"],
+                    details[r["run_id"]]["failure_observation"],
+                ]
+                for r in failed
+            ],
+        )
+        if failed
+        else "There were no failed formal attempts in these conditions.",
         "",
         "## Original deliveries and successors",
         "",
@@ -286,7 +314,7 @@ def render(rows, dest=None):
                 [
                     f"{r['condition']} / {r['replicate']}",
                     *[
-                        ss(r, k)
+                        seconds(r, k)
                         for k in (
                             "confirmed_ms",
                             "kill_confirmed_ms",
@@ -401,7 +429,7 @@ def render(rows, dest=None):
             ],
         ),
         "",
-        "ICMP precedes activation. Kernel sent and dropped packet deltas cover the subsequent workload in the SimWeb egress namespace. Drop fraction uses dropped / (sent + dropped). The baseline has no netem rule. Client errors combine request exceptions. A missing client counter stays NA. Receiver retries and duplicate arrivals are counted independently at SimWeb. Uncertain Fetcher replies are the instrumented Redis delivery operations; the experiment has no complete per-packet Redis error log.",
+        "ICMP precedes activation. Kernel sent and dropped packet deltas cover the subsequent workload in the SimWeb egress namespace. Drop fraction uses dropped / (sent + dropped). The baseline has no netem rule. The three loss trials reuse netem seed 731, so they measure separate crawls under one loss generator seed. Client errors combine request exceptions. A missing client counter stays NA. Receiver retries and duplicate arrivals are counted independently at SimWeb. Uncertain Fetcher replies cover the instrumented Redis delivery operations. Complete Redis packet-level error counts were unavailable.",
         "",
         "## By-condition comparisons",
         "",
@@ -447,7 +475,7 @@ def render(rows, dest=None):
             "",
         ]
     )
-    (dest or PUBLIC / "fault-tables.md").write_text("\n".join(text), encoding="utf-8")
+    (PUBLIC / "fault-tables.md").write_text("\n".join(text), encoding="utf-8")
 
 
 def main():
@@ -459,9 +487,9 @@ def main():
         "--partial", action="store_true", help="include the completed subset during acquisition"
     )
     args = cli.parse_args()
-    rows = [
-        r for r in csv_rows("trials.csv") if r["condition"] in EXPECTED and r["status"] == "valid"
-    ]
+    attempts = [r for r in csv_rows("trials.csv") if r["condition"] in EXPECTED]
+    rows = [r for r in attempts if r["status"] == "valid"]
+    failed = [r for r in attempts if r["status"] == "failed"]
     identities = {(r["condition"], int(r["replicate"])) for r in rows}
     expected = {(c, i) for c, count in EXPECTED.items() for i in range(1, count + 1)}
     if (
@@ -472,8 +500,8 @@ def main():
     ):
         raise ValueError("run summarize first; expected distinct frozen fault/network replicates")
     if not args.from_public:
-        collect(rows)
-    render(rows)
+        collect(rows, failed)
+    render(rows, failed)
 
 
 if __name__ == "__main__":

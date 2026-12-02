@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import re
+import subprocess
 
 IMAGE = "ghcr.io/nicolaka/netshoot:v0.16@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
 PARTITION_URL = "redis://redis:6379/0?socket_timeout=45&socket_connect_timeout=45"
@@ -89,7 +90,7 @@ def helper(trial, cid):
 
 
 def ping(trial):
-    raw = trial.docker(
+    command = (
         "run",
         "--rm",
         "--read-only",
@@ -106,14 +107,20 @@ def ping(trial):
         IMAGE,
         "-n",
         "-q",
-        "-w",
-        "12",
+        "-W",
+        "2",
         "-c",
         "100",
         "-i",
         "0.025",
         "simweb",
     )
+    try:
+        raw = trial.docker(*command, timeout=16)
+    except subprocess.CalledProcessError as exc:
+        (trial.output / "icmp.txt").write_text(exc.output or "", encoding="utf-8")
+        raise
+    (trial.output / "icmp.txt").write_text(raw + "\n", encoding="utf-8")
     count = re.search(r"(\d+) packets transmitted, (\d+) received", raw)
     latency = re.search(r"min/avg/max/mdev = ([\d./]+) ms", raw)
     if not count or not latency:

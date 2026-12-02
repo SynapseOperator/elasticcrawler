@@ -1,0 +1,7 @@
+# Fixed-count ICMP measurement correction
+
+On 2026-12-02 the first formal Net attempt, `s71-net-loss-1-9da1231c`, failed the requirement of exactly 100 transmitted RTT probes before the coordinator activated the crawl. The apparatus returned a count mismatch. Its original ping stdout was not retained, so the exact transmission count on that attempt is unknown. The failed attempt remains in the trial journal.
+
+A separate two-container bridge calibration reproduced the instrument behavior with the pinned helper, 50 ms egress delay and 1% seeded loss. With `ping -c 100 -w 12`, the tool sent 102 packets while obtaining 100 replies. With the same qdisc reinitialized and `ping -c 100 -W 2`, it sent 100 packets and received 99 replies. The local logs are `artifacts/p7-1/icmp-deadline-pilot.log` and `artifacts/p7-1/icmp-fixed-count-pilot.log`.
+
+All three Net treatments use the latter form: 100 sends at 25 ms spacing, a 2 s response timeout and a separate 16 s Docker command timeout. The control and both impairment treatments require 100 transmissions. The observer saves the qdisc configuration before probing and the complete successful ping output (also any output returned with a nonzero process exit). Business activation still follows this calibration. The correction implements the original fixed-count denominator and does not change the workload, network treatment, timing window, trial order or repetitions.
