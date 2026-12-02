@@ -25,3 +25,7 @@ python scripts/p5.py --profile configs/formal.toml --fetchers 4 --parsers 4
 ```
 
 Read `artifacts/p5/<run_id>/result.json` for the score and terminal work, `samples.jsonl` for API observations, `range.json` for actual samples in Prometheus, and `artifacts/runs/<run_id>/reconciliation.json` for the per-field comparisons. P4 fault evidence is under `artifacts/p4/<run_id>/`. Browsers read live services during a trial. When revisiting Grafana later, select a time range that includes the run.
+
+## Kubernetes experiments
+
+Use the dedicated kind cluster for Parser autoscaling, live Fetcher resizing, Pod failure and persistence experiments. Start the experiment sampler after initialization and before admitting workers to the run. [Deployment and access](kubernetes.md) · [Scaling experiments](autoscaling.md)

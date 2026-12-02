@@ -1,0 +1,134 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "StatefulSet",
+  "metadata": {
+    "name": "postgres",
+    "labels": {
+      "app.kubernetes.io/name": "postgres",
+      "app.kubernetes.io/part-of": "elasticcrawler"
+    }
+  },
+  "spec": {
+    "serviceName": "postgres-headless",
+    "replicas": 1,
+    "selector": {
+      "matchLabels": {
+        "app.kubernetes.io/name": "postgres",
+        "app.kubernetes.io/part-of": "elasticcrawler"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "postgres",
+          "app.kubernetes.io/part-of": "elasticcrawler"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "terminationGracePeriodSeconds": 60,
+        "containers": [
+          {
+            "name": "postgres",
+            "image": "postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7",
+            "env": [
+              {
+                "name": "POSTGRES_USER",
+                "value": "elasticcrawler"
+              },
+              {
+                "name": "POSTGRES_DB",
+                "value": "elasticcrawler"
+              },
+              {
+                "name": "PGUSER",
+                "value": "elasticcrawler"
+              },
+              {
+                "name": "PGDATABASE",
+                "value": "elasticcrawler"
+              },
+              {
+                "name": "PGDATA",
+                "value": "/var/lib/postgresql/data/pgdata"
+              },
+              {
+                "name": "POSTGRES_PASSWORD",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "ec-app",
+                    "key": "postgres-password"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "containerPort": 5432
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "192Mi"
+              },
+              "limits": {
+                "memory": "2Gi"
+              }
+            },
+            "startupProbe": {
+              "exec": {
+                "command": [
+                  "pg_isready",
+                  "-U",
+                  "elasticcrawler",
+                  "-d",
+                  "elasticcrawler"
+                ]
+              },
+              "periodSeconds": 5,
+              "timeoutSeconds": 3,
+              "failureThreshold": 36
+            },
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "pg_isready",
+                  "-U",
+                  "elasticcrawler",
+                  "-d",
+                  "elasticcrawler"
+                ]
+              },
+              "periodSeconds": 5,
+              "timeoutSeconds": 3
+            },
+            "volumeMounts": [
+              {
+                "name": "data",
+                "mountPath": "/var/lib/postgresql/data"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "volumeClaimTemplates": [
+      {
+        "metadata": {
+          "name": "data"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "12Gi"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

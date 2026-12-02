@@ -94,6 +94,14 @@ python scripts/p5.py --profile configs/small.toml --rate 4
 
 ## 路线图
 
-P1–P5 支持单节点基线、分布式爬取、分区交接、Worker 自动恢复与运行监控。P6 计划引入 Kubernetes 和 KEDA。P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。[故障恢复协议和指标](docs/fault-recovery.md) · [路线图](docs/roadmap.md)
+P1–P5 支持单节点基线、分布式爬取、分区交接、Worker 自动恢复与运行监控。P6 支持部署到本地 Kubernetes 集群。KEDA 根据 Pages 消费组的未投递消息与待确认交付分别计算 Parser 容量。[Kubernetes 部署](docs/kubernetes.md) · [弹性伸缩实验](docs/autoscaling.md)P7 开展 E1–E7 七组量化实验，P8 完成报告与演示。[故障恢复协议和指标](docs/fault-recovery.md) · [路线图](docs/roadmap.md)
 
 欢迎通过贡献指南报告问题或提出建议。项目原创代码与文档采用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [许可证](LICENSE)
+
+## Kubernetes 自动伸缩
+
+图中是一次 2,400 页真实爬取。HPA 把 Parser 从 1 个副本扩至 4 个，三个新会话都处理了消息；积压消退后自动回到 1 个副本。SQL 导出的 48,002 条边全部匹配独立真值。
+
+![Grafana 中的 Parser 副本、会话、未投递消息与待确认消息](docs/images/keda-autoscaling.png)
+
+[Pods · ScaledObject · HPA](docs/images/kubernetes-run.png)

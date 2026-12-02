@@ -1,0 +1,54 @@
+name: Kubernetes
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: Kubernetes crawl and external metrics
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install pinned kind and Helm clients
+        run: |
+          mkdir -p artifacts/p6/bin
+          cd artifacts/p6/bin
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o kind
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
+          chmod +x kind
+          curl -fsSLO --retry 3 https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz
+          curl -fsSL --retry 3 https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz.sha256sum | sha256sum -c -
+          tar -xzf helm-v3.19.4-linux-amd64.tar.gz linux-amd64/helm
+          mv linux-amd64/helm helm
+      - name: Render and start a dedicated kind cluster
+        run: |
+          kubectl kustomize deploy/kubernetes/workloads >/dev/null
+          python scripts/p6.py cluster-up
+          python scripts/p6.py install-keda
+          python scripts/p6.py build-images
+      - name: Migrate, initialize and crawl with KEDA
+        run: |
+          python scripts/p6.py deploy --run-id ci-small --parsers 2
+          python scripts/p6.py run --run-id ci-small --autoscale
+          python scripts/p6.py export --run-id ci-small --timeout 240
+      - name: Check both external metrics and the independent SQL reconciliation
+        env:
+          KUBECONFIG: artifacts/p6/kubeconfig
+        run: |
+          kubectl --context kind-elasticcrawler-p6 -n ec-p6-ci-small get scaledobject,hpa,pods
+          python scripts/p6_verify.py --run-id ci-small
+          python scripts/p6_monitoring_smoke.py --run-id ci-small --require-hpa
+      - name: Inspect namespaced workload events on failure
+        if: failure()
+        run: kubectl --kubeconfig artifacts/p6/kubeconfig --context kind-elasticcrawler-p6 -n ec-p6-ci-small get events --sort-by=.metadata.creationTimestamp

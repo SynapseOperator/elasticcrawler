@@ -43,10 +43,10 @@ Surviving Fetchers scan pending entries under their current partition leases. Pa
 
 The Observer samples Redis, PostgreSQL and the optional SimWeb counter listener independently. Its web console, query API and Prometheus exporter share bounded snapshots. The crawler can keep admitting, recovering and committing work when the entire monitoring profile stops. Grafana reads Prometheus history. A completed run's coverage comes from the independent comparison of its SQL export and corpus. [Observation architecture and API](observability.md)
 
-## Target architecture for P6
+## Kubernetes deployment in P6
 
 | Phase | Change to the running system | Correctness obligation |
 | --- | --- | --- |
-| P6 | Deploy workloads to Kubernetes and scale Parser replicas with KEDA. | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |
+| P6 | Dedicated namespaces isolate StatefulSets, component credentials and one-shot Jobs. KEDA scales the Parser Deployment. [Workload topology](kubernetes.md) | Account for pending work and graceful shutdown. Keep sufficient replicas to process or reclaim outstanding messages. |
 
 The P2 storage instances each form a single failure domain. P2 recovery covers immutable SQL commits and operator-controlled replay while shared state remains available. Storage failover, coordinated failback and global exactly-once execution require separate designs and evidence. E7 will compare Bloom filtering with the exact-membership baseline. [Roadmap and experiments](roadmap.md)

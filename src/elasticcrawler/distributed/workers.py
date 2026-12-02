@@ -3,12 +3,14 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import signal
 import socket
 import sys
 import uuid
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from time import time
 
 import psutil
@@ -34,6 +36,8 @@ class Worker:
 
     def __post_init__(self) -> None:
         self.consumer = f"{self.role}-{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
+        if session_file := os.environ.get("EC_SESSION_FILE"):
+            Path(session_file).write_text(self.consumer)
         self.metrics = {
             "role": self.role,
             "consumer": self.consumer,
@@ -213,6 +217,7 @@ async def _session_parser(
     member_ttl_ms: int,
     drain_ms: int,
     stop: asyncio.Event | None,
+    demo_delay_ms: int,
 ) -> None:
     streams, session = node.streams, node.consumer
     auth = ParserRecovery(streams)
@@ -259,6 +264,8 @@ async def _session_parser(
                 node.metrics["peak_batch_body_bytes"], node.metrics["batch_body_bytes"]
             )
             armed = (streams.client.get(streams.prefix + ":fault:arm") or b"").decode()
+            if demo_delay_ms:
+                await asyncio.sleep(demo_delay_ms / 1000)
             outcomes = await asyncio.gather(
                 *(
                     process_page(
@@ -324,6 +331,7 @@ async def parse_worker(
     member_ttl_ms: int = 10000,
     drain_ms: int = 10000,
     stop: asyncio.Event | None = None,
+    demo_delay_ms: int = 0,
 ) -> None:
     if mode not in {"thread", "process"} or min(workers, prefetch) < 1:
         raise ValueError("expected thread/process mode and positive worker/prefetch bounds")
@@ -349,6 +357,7 @@ async def parse_worker(
                     member_ttl_ms,
                     drain_ms,
                     stop,
+                    demo_delay_ms,
                 )
             while not automatic_recovery and streams.status() == "running":
                 batch, old_consumer = await node.read(prefetch, old_consumer)

@@ -47,3 +47,7 @@ P1 reads real HTTP and uses local result files. P2 uses the same HTTP and parser
 `make truth` exports and traverses the small profile. For a formal distributed trial, select `configs/formal.toml` in the runner. The SimWeb graph verifier and distributed acceptance run test different paths. The first traverses exported edges. The second fetches HTML and checks the PostgreSQL export against the entire oracle. Keep generated data and screenshots local. [SimWeb validation](simweb.md) · [Distributed evidence](distributed.md#reading-the-evidence)
 
 Before publishing, stage the intended files, inspect `git diff --cached`, then run `python scripts/check_public.py`. It scans indexed filenames and contents for common credential signatures and restricted files. Also review new files manually for private material. CI repeats the check with read-only repository permissions.
+
+## Kubernetes development
+
+Run scoped cluster commands through `scripts/p6.py`. Use the Kubernetes workflow for real workload, migration, external-metric and SQL export checks. Local Compose remains the baseline regression environment. [Kubernetes guide](kubernetes.md)

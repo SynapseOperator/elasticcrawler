@@ -1,0 +1,3 @@
+  - job_name: elasticcrawler-kube
+    static_configs:
+      - targets: ["replica-observer:9110"]

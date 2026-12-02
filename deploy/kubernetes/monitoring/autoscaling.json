@@ -1,0 +1,262 @@
+{
+  "uid": "ec-autoscaling",
+  "title": "ElasticCrawler · Parser autoscaling",
+  "tags": [
+    "elasticcrawler",
+    "observability"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "refresh": "3s",
+  "templating": {
+    "list": [
+      {
+        "name": "run",
+        "label": "Run",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "ec-prometheus"
+        },
+        "refresh": 2,
+        "query": "label_values(elasticcrawler_run_succeeded_tasks_total, run_id)",
+        "sort": 1,
+        "current": {},
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "ElasticCrawler dashboards",
+      "type": "dashboards",
+      "tags": [
+        "elasticcrawler"
+      ],
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Parser capacity and sessions",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ec-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "elasticcrawler_kube_parser_replicas{run_id=\"$run\"}",
+          "legendFormat": "{{source}}"
+        },
+        {
+          "refId": "B",
+          "expr": "elasticcrawler_worker_members{run_id=\"$run\",role=\"parser\",state=\"active\"}",
+          "legendFormat": "active sessions"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Pages waiting and in flight",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ec-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "elasticcrawler_stream_lag{run_id=\"$run\",stage=\"pages\"}",
+          "legendFormat": "undelivered"
+        },
+        {
+          "refId": "B",
+          "expr": "elasticcrawler_stream_pending{run_id=\"$run\",stage=\"pages\"}",
+          "legendFormat": "pending"
+        },
+        {
+          "refId": "C",
+          "expr": "elasticcrawler_pages_delivery_work{run_id=\"$run\"}",
+          "legendFormat": "lag + PEL"
+        },
+        {
+          "refId": "D",
+          "expr": "elasticcrawler_pages_backlog{run_id=\"$run\"}",
+          "legendFormat": "application backlog"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Completed pages per second",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ec-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(elasticcrawler_run_succeeded_tasks_total{run_id=\"$run\"}[30s])",
+          "legendFormat": "committed pages/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Parser process memory",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "ec-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "elasticcrawler_worker_rss_bytes{run_id=\"$run\",role=\"parser\"}",
+          "legendFormat": "live rank {{rank}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ],
+  "description": "KEDA recommendations, Kubernetes capacity and application work on the same Prometheus time axis."
+}
