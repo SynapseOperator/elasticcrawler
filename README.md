@@ -105,3 +105,7 @@ In the 2,400-page run shown here, the HPA raised Parser capacity from one Pod to
 ![Observed Parser replicas, sessions, Pages lag and pending work](docs/images/keda-autoscaling.png)
 
 [Pods · ScaledObject · HPA](docs/images/kubernetes-run.png)
+
+## Quantitative evaluation
+
+Reproduce the seven studies from their frozen matrix, run one condition, or regenerate the tables and figures from local observations. Each timing or fault condition uses three independent runs. The ring study uses three predefined membership cohorts. [Protocol](experiments/protocol.md) · [Reproduction commands](experiments/README.md) · [Evaluation](docs/evaluation.md)
