@@ -5,6 +5,24 @@ import json
 import re
 
 IMAGE = "ghcr.io/nicolaka/netshoot:v0.16@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
+PARTITION_URL = "redis://redis:6379/0?socket_timeout=45&socket_connect_timeout=45"
+
+# A connected diagnostic client uses PID 1's URL and exactly the Worker's installed factory.
+CLIENT = """
+import json
+import redis
+from pathlib import Path
+args = Path('/proc/1/environ').read_bytes().split(b'\\0')
+url = next(x.partition(b'=')[2].decode() for x in args if x.startswith(b'EC_REDIS_URL='))
+with redis.Redis.from_url(url, protocol=2) as client:
+    conn = client.connection_pool.get_connection()
+    try:
+        print(json.dumps(dict(redis_py=redis.__version__, read_s=conn.socket_timeout,
+            connect_s=conn.socket_connect_timeout, connected_socket_s=conn._sock.gettimeout(),
+            retries=conn.retry.get_retries())))
+    finally:
+        client.connection_pool.release(conn)
+"""
 
 
 def service(trial, role, cid):

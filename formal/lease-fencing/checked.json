@@ -1,0 +1,79 @@
+{
+  "jar": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
+  "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+  "cases": [
+    {
+      "configuration": "Safety",
+      "exit_code": 0,
+      "generated": 140290,
+      "distinct": 30016,
+      "violated_invariant": null,
+      "witness_steps": [],
+      "expected_outcome_observed": true
+    },
+    {
+      "configuration": "TwoTasks",
+      "exit_code": 0,
+      "generated": 685162,
+      "distinct": 122168,
+      "violated_invariant": null,
+      "witness_steps": [],
+      "expected_outcome_observed": true
+    },
+    {
+      "configuration": "BrokenLease",
+      "exit_code": 12,
+      "generated": 1246,
+      "distinct": 488,
+      "violated_invariant": "AuthorizedPublications",
+      "witness_steps": [
+        "Initial",
+        "Acquire",
+        "ReadOrClaim",
+        "Tick",
+        "Fetch",
+        "Publish"
+      ],
+      "expected_outcome_observed": true
+    },
+    {
+      "configuration": "BrokenBinding",
+      "exit_code": 12,
+      "generated": 2929,
+      "distinct": 1060,
+      "violated_invariant": "OriginalResponse",
+      "witness_steps": [
+        "Initial",
+        "Acquire",
+        "ReadOrClaim",
+        "Tick",
+        "Acquire",
+        "Fetch",
+        "Publish"
+      ],
+      "expected_outcome_observed": true
+    },
+    {
+      "configuration": "RecoveryWitness",
+      "exit_code": 12,
+      "generated": 46914,
+      "distinct": 12597,
+      "violated_invariant": "NoRecoveredFinish",
+      "witness_steps": [
+        "Initial",
+        "Acquire",
+        "ReadOrClaim",
+        "Tick",
+        "Assign",
+        "Acquire",
+        "Fetch",
+        "PauseOrResume",
+        "ReadOrClaim",
+        "Fetch",
+        "Publish",
+        "Finish"
+      ],
+      "expected_outcome_observed": true
+    }
+  ]
+}

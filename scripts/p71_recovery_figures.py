@@ -4,7 +4,7 @@ import csv
 import statistics
 
 from p7 import read
-from p71_analysis import PUBLIC, write_csv
+from p71_analysis import PUBLIC, normalize_svg, write_csv
 
 
 def delivery_rows(folder):
@@ -104,6 +104,7 @@ def plot():
         fig.tight_layout()
         fig.savefig(chartdir / f"{name}.png", dpi=300, bbox_inches="tight")
         fig.savefig(chartdir / f"{name}.svg", metadata={"Date": None}, bbox_inches="tight")
+        normalize_svg(chartdir / f"{name}.svg")
         plt.close(fig)
 
     def comparison(data, conditions, fields, labels, units, name):

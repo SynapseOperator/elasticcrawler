@@ -7,10 +7,19 @@ import statistics
 import tomllib
 from collections import Counter, defaultdict
 
-from p7 import read
+from p7 import read, save
 from p7_supplementary import OUT, SPEC, fingerprint, schedule, verified_study
 
 PUBLIC = SPEC / "results"
+
+
+def normalize_svg(path):
+    lines = path.read_text("utf-8").splitlines()
+    path.write_text(
+        "\n".join(line.rstrip() for line in lines) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
 ZEROS = (
     "missing_pages",
     "extra_pages",
@@ -134,7 +143,7 @@ def analyze():
             )
             if r["status"] == "valid":
                 cell = (study, condition, rep)
-                if cell in valid_cells or r["pilot"] or r["protocol"] != fingerprint():
+                if cell in valid_cells or r["pilot"] or r["protocol"] != fingerprint(study):
                     raise ValueError(f"invalid replicate/protocol: {folder}")
                 valid_cells.add(cell)
                 if (r["profile"], r["pairs"]) != (spec[study]["profile"], spec[study]["pairs"]):
@@ -153,6 +162,22 @@ def analyze():
     write_csv(PUBLIC / "trials.csv", rows)
     write_csv(PUBLIC / "summary.csv", summarize(rows))
     publish_deliveries(fault_folders)
+    index = []
+    for path in sorted(OUT.glob("*/*/*/r*/*/trial.json")):
+        r = read(path)
+        index.append(
+            dict(
+                run_id=r["run_id"],
+                study=r["study"],
+                condition=r["condition"],
+                replicate=r["replicate"],
+                pilot=r["pilot"],
+                status=r["status"],
+                journal=path.relative_to(OUT).as_posix(),
+                evidence=sorted(f.name for f in path.parent.iterdir() if f.is_file()),
+            )
+        )
+    save(OUT / "experiment-index.json", index)
     print(
         f"{len(valid_cells)}/{len(cells)} valid cells; attempts {dict(Counter(r['status'] for r in rows))}"
     )

@@ -30,6 +30,8 @@ def study_evidence(study):
         files.extend(["faults.json", "recovery.json", "delivery-timeline.json"])
     if study in {"S4Pause", "Partition"}:
         files.append("fencing-probe.json")
+    if study == "Partition":
+        files.append("partition-client-settings.json")
     return files
 
 
@@ -54,12 +56,15 @@ def schedule(spec):
                 yield study, condition, rep
 
 
-def fingerprint():
-    return hashlib.sha256(
+def fingerprint(study=None):
+    frozen = (
         (SPEC / "protocol.md").read_text("utf-8").encode()
         + b"\0"
         + (SPEC / "matrix.toml").read_text("utf-8").encode()
-    ).hexdigest()
+    )
+    if study == "Partition":
+        frozen += b"\0" + (SPEC / "partition-amendment.md").read_text("utf-8").encode()
+    return hashlib.sha256(frozen).hexdigest()
 
 
 def one(folder, spec):
@@ -88,7 +93,9 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
     for file in prior:
         previous = read(file)
         if previous["status"] == "valid" and not pilot_profile:
-            if previous["protocol"] != fingerprint() or not verified_study(file.parent, previous):
+            if previous["protocol"] != fingerprint(group) or not verified_study(
+                file.parent, previous
+            ):
                 raise ValueError(f"existing evidence or protocol changed: {file}")
             return
         if previous["status"] == "running":
@@ -123,7 +130,7 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
         profile=pilot_profile or spec[group]["profile"],
         pairs=spec[group]["pairs"],
         revision=capture("git", "rev-parse", "HEAD"),
-        protocol=fingerprint(),
+        protocol=fingerprint(group),
         start_utc=utc(),
         status="running",
     )

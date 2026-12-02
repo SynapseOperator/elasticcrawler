@@ -25,6 +25,8 @@ The latency treatment delays packets leaving SimWeb's `eth0` by 50 ms. The loss 
 
 In the partition experiment a single container-local OUTPUT rule drops the selected Fetcher's TCP traffic to the private address of this run's Redis service on port 6379. Redis PING fails on that Worker while HTTP access to SimWeb remains available. A healthy peer and the Coordinator must still receive PONG. Before removing the rule the runner verifies that the original Worker PID is running and unpaused. After removal a PING from the same namespace must succeed. The result concerns one Worker losing its route to the coordination authority.
 
+The original socket-timeout pilot ended with the isolated Fetcher exiting before reconnection. The formal live-process configuration uses the four verified 45-second experimental Fetcher transport timeouts described in the [partition amendment](partition-amendment.md).
+
 ## Evidence
 
 | File in the attempt directory | Meaning |
@@ -34,6 +36,7 @@ In the partition experiment a single container-local OUTPUT rule drops the selec
 | `fencing-probe.json` | Original response digest, original authorization, server refusals before and after restoration |
 | `recovery.json` | Coupled claims and completions, distinct natural denials, final available Worker sample, trial-level latency |
 | `network.json` | Effective qdisc, packet counters and measured RTT, or Redis partition reachability, PID and local rule observations |
+| `partition-client-settings.json` | Effective Redis client connection-timeout, read-timeout and connected-socket timeout sampled before activation in each experimental Fetcher |
 | `samples.jsonl`, `http.json`, `storage/export/` | Actual backlog, physical SimWeb arrivals, task state, SQL export and independent graph comparison |
 
 Logical completion counts come from the run's authoritative terminal state. Client HTTP retries, aggregate request errors and uncertain Fetcher replies are reported when all expected Fetchers have a terminal sample. A killed worker's missing final counters remain unknown. The P7 Fetcher combines individual HTTP timeout and connection failures in one request error count. Their individual counts are identifiable when the complete total is zero. Receiver-side retry and duplicate-arrival counts remain independently available.

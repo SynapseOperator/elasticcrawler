@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from p7_supplementary import SPEC, schedule
+from p7 import save
+from p7_supplementary import SPEC, schedule, verified_study
 from p71_analysis import summarize
 
 
@@ -36,3 +37,21 @@ def test_supplementary_statistics_use_trials_and_expose_unsuccessful_attempts():
     (summary,) = summarize(rows)
     assert (summary["n"], summary["valid"], summary["attempts"]) == (2, 3, 4)
     assert summary["mean"] == 3 and summary["sample_sd"] == pytest.approx(2**0.5)
+
+
+def test_resume_requires_treatment_specific_evidence_and_matching_identity(tmp_path):
+    record = {"run_id": "s71-example", "study": "Net"}
+    save(
+        tmp_path / "metrics.json",
+        dict(
+            valid=True,
+            run_id=record["run_id"],
+            metrics={"target_pages": 2400},
+            evidence=["score.json"],
+        ),
+    )
+    save(tmp_path / "score.json", {"ok": True})
+    assert not verified_study(tmp_path, record)
+    save(tmp_path / "network.json", {"direction": "SimWeb eth0 egress"})
+    assert verified_study(tmp_path, record)
+    assert not verified_study(tmp_path, {**record, "run_id": "s71-another"})

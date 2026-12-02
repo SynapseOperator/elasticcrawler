@@ -1,11 +1,22 @@
 """One real fault per supplementary trial. All mutations address its own Compose resources."""
 
 import json
+import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 
 from p4_evidence import recovery_report, save
-from p71_fault_network import IMAGE, admin, connectivity, helper, ping, redis_rule, service
+from p71_fault_network import (
+    CLIENT,
+    IMAGE,
+    PARTITION_URL,
+    admin,
+    connectivity,
+    helper,
+    ping,
+    redis_rule,
+    service,
+)
 
 STAGES = {
     "fetcher-pause": "fetch_fetched_capture",
@@ -44,10 +55,25 @@ class FaultStudy:
         self.stale = {}
 
     def services(self):
+        if self.condition == "redis-partition":
+            return {"fetcher": {"environment": {"EC_REDIS_URL": PARTITION_URL}}}
         return {}
 
     def ready(self, t):
         self.pages = json.loads((t.output / "parameters.json").read_text())["pages"]
+        if self.condition == "redis-partition":
+            self.clients = {}
+            for cid in t.compose("ps", "-q", "fetcher").splitlines():
+                worker = service(t, "fetcher", cid)
+                actual = json.loads(t.docker("exec", cid, "python", "-c", CLIENT))
+                self.clients[worker["id"]] = actual
+                if (actual["read_s"], actual["connect_s"], actual["connected_socket_s"]) != (
+                    45,
+                    45,
+                    45,
+                ):
+                    raise ValueError("effective partition experiment socket timeout differs")
+            save(t.output / "partition-client-settings.json", self.clients)
         if self.condition in NET:
             sim = service(t, "simweb", t.compose("ps", "-q", "simweb"))
             self.helper = helper(t, sim["id"])
@@ -244,6 +270,38 @@ class FaultStudy:
         # process cannot generate unrelated denial events inside either probe.
         self.probe_old_grant(t, "before_restore")
         if self.cut:
+            raw = json.loads(t.docker("inspect", "--format", "{{json .State}}", f["container"]))
+            self.network["process_before_restore"] = {
+                k: raw[k]
+                for k in (
+                    "Status",
+                    "Running",
+                    "Paused",
+                    "OOMKilled",
+                    "ExitCode",
+                    "Pid",
+                    "StartedAt",
+                    "FinishedAt",
+                )
+            }
+            save(t.output / "network.json", self.network)
+            if not raw["Running"]:
+                log = subprocess.run(
+                    ["docker", "logs", "--tail", "100", f["container"]],
+                    env=t.env,
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    timeout=10,
+                    check=True,
+                )
+                self.network["exit_errors"] = [
+                    s
+                    for s in (log.stdout + log.stderr).splitlines()
+                    if s.startswith(("redis.exceptions.", "TimeoutError:", "ConnectionError:"))
+                ]
+                save(t.output / "network.json", self.network)
+                raise ValueError("original Worker exited during the Redis partition")
             live = service(t, f["role"], f["container"])
             self.network["target_before_restore"] = live
             if live["paused"] or live["pid"] != f["original_pid"]:
