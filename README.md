@@ -108,4 +108,6 @@ In the 2,400-page run shown here, the HPA raised Parser capacity from one Pod to
 
 ## Quantitative evaluation
 
+Three independent HTTP crawls each matched all 160,000 pages and 3,200,474 directed edges, including body sizes and SHA-256 digests. On the same physical host, increasing from one to eight Fetcher–Parser pairs raised mean throughput from 172.51 to 505.31 pages/s on the separate 20,000-page scaling workload. [Trial data and figures](experiments/results/README.md)
+
 Reproduce the seven studies from their frozen matrix, run one condition, or regenerate the tables and figures from local observations. Each timing or fault condition uses three independent runs. The ring study uses three predefined membership cohorts. [Protocol](experiments/protocol.md) · [Reproduction commands](experiments/README.md) · [Evaluation](docs/evaluation.md)
