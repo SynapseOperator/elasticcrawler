@@ -146,9 +146,9 @@ def plot():
         comparison(
             net,
             ["net-baseline", "net-delay", "net-loss"],
-            ["probe_mean_rtt_ms", "pages_per_second", "duplicate_page_requests"],
+            ["probe_mean_rtt_ms", "pages_per_second", "pages_backlog_peak"],
             ["Baseline", "+50 ms", "+50 ms / loss"],
-            ["Probe RTT (ms)", "Throughput (pages/s)", "Duplicate page requests"],
+            ["Probe RTT (ms)", "Throughput (pages/s)", "Sampled peak Pages backlog (entries)"],
             "network-impairment",
         )
     evidence = PUBLIC / "fault-deliveries.csv"

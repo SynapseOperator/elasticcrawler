@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased — P7
+## Unreleased — P7.1
+
+- Added an isolated PostgreSQL commit factorial, run-scoped network impairment studies, and worker recovery measurements with original-delivery lineage.
+- Added protocol correctness arguments, a bounded TLA+ lease model with mutation counterexamples, and a private cross-host deployment design.
+
+## P7
 
 - Added the frozen E1–E7 protocol, serial experiment runner, attempt-level evidence and offline statistical analysis.
 - Added a bounded blocking HTTP comparison, executor resource measurements and experimental Redis Bloom admission with independent discovery audits.
