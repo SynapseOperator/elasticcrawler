@@ -1,0 +1,130 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "StatefulSet",
+  "metadata": {
+    "name": "redis",
+    "labels": {
+      "app.kubernetes.io/name": "redis",
+      "app.kubernetes.io/part-of": "elasticcrawler"
+    }
+  },
+  "spec": {
+    "serviceName": "redis-headless",
+    "replicas": 1,
+    "selector": {
+      "matchLabels": {
+        "app.kubernetes.io/name": "redis",
+        "app.kubernetes.io/part-of": "elasticcrawler"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "redis",
+          "app.kubernetes.io/part-of": "elasticcrawler"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "terminationGracePeriodSeconds": 60,
+        "containers": [
+          {
+            "name": "redis",
+            "image": "redis:8.4.8-trixie@sha256:b9e537e7a39419c7cc2da1b359932a69de48a891c91f3fb605e19021148bc0fb",
+            "args": [
+              "redis-server",
+              "--appendonly",
+              "yes",
+              "--maxmemory-policy",
+              "noeviction",
+              "--aclfile",
+              "/etc/elasticcrawler/users.acl"
+            ],
+            "env": [
+              {
+                "name": "REDISCLI_AUTH",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "ec-app",
+                    "key": "redis-password"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "containerPort": 6379
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              },
+              "limits": {
+                "memory": "2Gi"
+              }
+            },
+            "startupProbe": {
+              "exec": {
+                "command": [
+                  "redis-cli",
+                  "ping"
+                ]
+              },
+              "periodSeconds": 5,
+              "timeoutSeconds": 3,
+              "failureThreshold": 36
+            },
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "redis-cli",
+                  "ping"
+                ]
+              },
+              "periodSeconds": 5,
+              "timeoutSeconds": 3
+            },
+            "volumeMounts": [
+              {
+                "name": "data",
+                "mountPath": "/data"
+              },
+              {
+                "name": "acl",
+                "mountPath": "/etc/elasticcrawler",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "acl",
+            "secret": {
+              "secretName": "ec-redis-acl"
+            }
+          }
+        ]
+      }
+    },
+    "volumeClaimTemplates": [
+      {
+        "metadata": {
+          "name": "data"
+        },
+        "spec": {
+          "accessModes": [
+            "ReadWriteOnce"
+          ],
+          "resources": {
+            "requests": {
+              "storage": "4Gi"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

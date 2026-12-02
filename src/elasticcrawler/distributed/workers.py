@@ -3,12 +3,14 @@
 import asyncio
 import json
 import multiprocessing
+import os
 import signal
 import socket
 import sys
 import uuid
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from time import time
 
 import psutil
@@ -34,6 +36,8 @@ class Worker:
 
     def __post_init__(self) -> None:
         self.consumer = f"{self.role}-{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
+        if session_file := os.environ.get("EC_SESSION_FILE"):
+            Path(session_file).write_text(self.consumer)
         self.metrics = {
             "role": self.role,
             "consumer": self.consumer,
