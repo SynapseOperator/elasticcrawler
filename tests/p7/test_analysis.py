@@ -104,6 +104,9 @@ def test_broken_identity_and_input_checks_preserve_failed_attempts(tmp_path):
                 "seconds": 1,
                 "throughput_per_second": 1,
                 "client_peak_rss_bytes": 1024,
+                "p50_seconds": 1,
+                "p95_seconds": 1,
+                "p99_seconds": 1,
             }
             (folder / "metrics.json").write_text(
                 json.dumps(
@@ -113,7 +116,13 @@ def test_broken_identity_and_input_checks_preserve_failed_attempts(tmp_path):
                 )
             )
             (folder / "raw.json").write_text(
-                json.dumps(dict(metrics=metrics, content_verified=True, requests=[{"error": None}]))
+                json.dumps(
+                    dict(
+                        metrics=metrics,
+                        content_verified=True,
+                        requests=[{"error": None, "seconds": 1}],
+                    )
+                )
             )
         return folder
 

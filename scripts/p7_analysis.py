@@ -183,6 +183,15 @@ def verify_metrics(folder, study, condition, report):
                 or not raw["content_verified"]
             ):
                 raise ValueError(f"HTTP outcomes do not reconcile: {folder}")
+            latencies = sorted(r["seconds"] for r in successes)
+            for q in (50, 95, 99):
+                expect = latencies[math.ceil(len(latencies) * q / 100) - 1] if latencies else None
+                if values.get(f"p{q}_seconds") != expect:
+                    raise ValueError(
+                        f"latency percentile differs from successful requests: {folder}"
+                    )
+            if values["throughput_per_second"] != len(successes) / values["seconds"]:
+                raise ValueError(f"HTTP throughput denominator mismatch: {folder}")
         elif not raw["signature_verified"]:
             raise ValueError(f"parser signature mismatch: {folder}")
     if study == "E7A":
@@ -461,6 +470,11 @@ def aggregate(records, matrix):
                 planned=matrix["replicates"],
                 valid=len(valid),
                 failed=statuses["failed"],
+                finalized_attempts=len(valid) + statuses["failed"] + statuses["interrupted"],
+                success_fraction=len(valid)
+                / (len(valid) + statuses["failed"] + statuses["interrupted"])
+                if len(valid) + statuses["failed"] + statuses["interrupted"]
+                else None,
                 interrupted=statuses["interrupted"],
                 running=statuses["running"],
                 missing=sorted(
@@ -496,6 +510,9 @@ def write_tables(root, out, records, matrix):
         "code_revision",
         "image_ref",
         "profile",
+        "profile_sha256",
+        "matrix_sha256",
+        "application_revision",
         "seed",
         "parameters",
         "start_utc",

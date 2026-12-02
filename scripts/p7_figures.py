@@ -162,7 +162,7 @@ class Figures:
                     label=label,
                     color=color,
                     fmt=marker,
-                    linestyle="-" if len(xs) >= 2 else "none",
+                    linestyle="-" if len(xs) >= 2 and study in ("E2A", "E2B", "E3") else "none",
                     markersize=4,
                     capsize=3,
                     elinewidth=1.0,
@@ -456,7 +456,7 @@ def render(records, root: Path, out: Path):
                     "pages_per_second",
                 ),
             ],
-            "Complete post-crawl SQL reconciliation, 160,000 pages and all directed edges.",
+            "Complete post-crawl SQL reconciliation, 160,000 pages and all directed edges. Edge P and R denote precision and recall.",
         )
         book.standard(
             "fig02-io",
