@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import p71_analysis
 from p7 import save
 from p7_supplementary import SPEC, schedule, verified_study
 from p71_analysis import summarize
@@ -55,3 +56,29 @@ def test_resume_requires_treatment_specific_evidence_and_matching_identity(tmp_p
     save(tmp_path / "network.json", {"direction": "SimWeb eth0 egress"})
     assert verified_study(tmp_path, record)
     assert not verified_study(tmp_path, {**record, "run_id": "s71-another"})
+
+
+def test_public_statistics_detect_discrepant_measurements_and_duplicate_trials(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(p71_analysis, "PUBLIC", tmp_path)
+    monkeypatch.setattr(p71_analysis, "schedule", lambda spec: [("Net", "net-delay", 1)])
+    row = dict(
+        study="Net",
+        condition="net-delay",
+        replicate=1,
+        run_id="trial",
+        status="valid",
+        protocol_fingerprint=p71_analysis.fingerprint("Net"),
+        pages_per_second=42.5,
+    )
+    destination = tmp_path / "trials.csv"
+    p71_analysis.write_csv(destination, [row])
+    p71_analysis.write_csv(tmp_path / "summary.csv", summarize([row]))
+    p71_analysis.check_public()
+    p71_analysis.write_csv(destination, [{**row, "pages_per_second": 40.1}])
+    with pytest.raises(ValueError, match="summary.csv"):
+        p71_analysis.check_public()
+    p71_analysis.write_csv(destination, [row, row])
+    with pytest.raises(ValueError, match="duplicate"):
+        p71_analysis.check_public()

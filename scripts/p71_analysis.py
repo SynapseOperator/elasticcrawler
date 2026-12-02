@@ -109,6 +109,46 @@ def summarize(rows):
     return summaries
 
 
+def check_public():
+    """Recompute the published statistics without access to Redis or the private exports."""
+    with (PUBLIC / "trials.csv").open(encoding="utf-8", newline="") as src:
+        trials = list(csv.DictReader(src))
+    spec = tomllib.loads((SPEC / "matrix.toml").read_text("utf-8"))
+    valid = Counter(
+        (r["study"], r["condition"], int(r["replicate"])) for r in trials if r["status"] == "valid"
+    )
+    if valid != Counter(schedule(spec)) or len({r["run_id"] for r in trials}) != len(trials):
+        raise ValueError("incomplete matrix or duplicate run identity")
+    metadata = {
+        "study",
+        "condition",
+        "replicate",
+        "attempt",
+        "run_id",
+        "status",
+        "pairs",
+        "start_utc",
+        "end_utc",
+        "revision",
+        "profile",
+        "protocol_fingerprint",
+    }
+    for trial in trials:
+        if trial["protocol_fingerprint"] != fingerprint(trial["study"]):
+            raise ValueError(f"protocol differs for {trial['run_id']}")
+        for key in trial.keys() - metadata:
+            value = trial[key]
+            trial[key] = json.loads(value.lower()) if value else None
+    with (PUBLIC / "summary.csv").open(encoding="utf-8", newline="") as src:
+        published = list(csv.DictReader(src))
+    expected = [
+        {k: "" if v is None else str(v) for k, v in row.items()} for row in summarize(trials)
+    ]
+    if expected != published:
+        raise ValueError("summary.csv differs from independent trial observations")
+    print(f"Verified {len(valid)} cells, {len(trials)} attempts and {len(expected)} statistics")
+
+
 def analyze():
     from p71_recovery_figures import publish_deliveries
 
@@ -140,6 +180,9 @@ def analyze():
                 pairs=r["pairs"],
                 start_utc=r["start_utc"],
                 end_utc=r.get("end_utc"),
+                revision=r["revision"],
+                profile=r["profile"],
+                protocol_fingerprint=r["protocol"],
             )
             if r["status"] == "valid":
                 cell = (study, condition, rep)

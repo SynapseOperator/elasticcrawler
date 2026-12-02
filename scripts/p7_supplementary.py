@@ -157,7 +157,8 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument(
-        "action", choices=["plan", "status", "pilot", "run", "summarize", "redraw", "one"]
+        "action",
+        choices=["plan", "status", "pilot", "run", "summarize", "check-public", "redraw", "one"],
     )
     cli.add_argument("--study", choices=STUDIES)
     cli.add_argument("--condition")
@@ -183,6 +184,11 @@ def main():
         from p71_recovery_figures import plot
 
         plot()
+        return
+    if args.action == "check-public":
+        from p71_analysis import check_public
+
+        check_public()
         return
     if args.action == "pilot" and not (args.study and args.condition and args.profile):
         cli.error("pilot requires --study, --condition and --profile")
