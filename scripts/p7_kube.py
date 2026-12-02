@@ -104,6 +104,10 @@ def run_trial(run, condition, revision, output, natural=False):
     save(output / "inputs.json", inputs)
     started = time.perf_counter()
     p6.apply([objects["Deployment", s] for s in ("parser", "fetcher")], ns, create=True)
+    initial_queue = c.snapshot(external=False)
+    if initial_queue["lag"] != 0 or initial_queue["pel"] != 0:
+        raise ValueError("new run needs a measurable, empty Parser consumer group")
+    save(output / "initial-queue.json", initial_queue)
     if condition == "elastic":
         p6.apply(autoscaling(run, 4, 16, 8), ns, create=True)
         c.call(
@@ -218,7 +222,8 @@ def run_trial(run, condition, revision, output, natural=False):
         if not natural and (
             scaling["max_ready"] <= 1
             or not scaling["added_processing_nodes"]
-            or scaling["final"]["ready"] != 1
+            or any(scaling["final"][key] != 1 for key in ("ready", "actual", "desired"))
+            or getters["pod"](rows[-1]) != 1
         ):
             raise ValueError("elastic run did not demonstrate capacity, work and return to minimum")
         metrics.update({k: v for k, v in scaling.items() if k.endswith("_seconds")})
@@ -258,6 +263,7 @@ def run_trial(run, condition, revision, output, natural=False):
                 "samples.jsonl",
                 "resources.jsonl",
                 "inputs.json",
+                "initial-queue.json",
                 "pod-images.json",
                 "monitoring-smoke.json",
                 "hpa-events.json",
