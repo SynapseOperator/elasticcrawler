@@ -39,7 +39,7 @@ python scripts/dev.py reconcile
 python scripts/dev.py down
 ```
 
-To observe distributed discovery and automatic recovery, activate the project environment (`.venv/bin/activate` on POSIX or `.\.venv\Scripts\Activate.ps1` in PowerShell). Start the monitored runner with two Fetchers and two Parsers.
+To observe distributed discovery and automatic recovery, activate the project environment (`. .venv/bin/activate` on POSIX or `.\.venv\Scripts\Activate.ps1` in PowerShell). Start the monitored runner with two Fetchers and two Parsers.
 
 ```sh
 python scripts/p5.py --profile configs/small.toml --fetchers 2 --parsers 2 --rate 4

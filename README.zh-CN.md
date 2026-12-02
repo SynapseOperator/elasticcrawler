@@ -39,7 +39,7 @@ python scripts/dev.py reconcile
 python scripts/dev.py down
 ```
 
-要观察分布式抓取和自动接管，请先激活项目虚拟环境（POSIX 使用 `.venv/bin/activate`，PowerShell 使用 `.\.venv\Scripts\Activate.ps1`），再启动带监控的双 Fetcher、双 Parser 运行。
+要观察分布式抓取和自动接管，请先激活项目虚拟环境（POSIX 使用 `. .venv/bin/activate`，PowerShell 使用 `.\.venv\Scripts\Activate.ps1`），再启动带监控的双 Fetcher、双 Parser 运行。
 
 ```sh
 python scripts/p5.py --profile configs/small.toml --fetchers 2 --parsers 2 --rate 4
