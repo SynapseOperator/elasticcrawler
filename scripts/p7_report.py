@@ -52,8 +52,20 @@ def fmt(x):
 
 def load(summary):
     ttl_path = summary.parent / "supplement/e4-ttl-summary.csv"
+    natural = []
+    for path in sorted((summary.parent / "supplement").glob("*/metrics.json")):
+        settings = read(path.with_name("inputs.json"))
+        options = settings["create_args"]
+        if options[options.index("--demo-parser-delay-ms") + 1] != "0":
+            continue
+        trial = read(path)
+        score = read(path.parent / "export/reconciliation.json")
+        if not trial["valid"] or not score["ok"] or trial["run_id"] != score["run_id"]:
+            raise ValueError(f"Unverified no-delay observation: {path}")
+        natural.append((trial["run_id"], trial["metrics"]))
     return {
         "ttl": rows(ttl_path) if ttl_path.is_file() else [],
+        "natural": natural,
         "trials": rows(summary / "trials.csv"),
         "stats": {
             (r["experiment_id"], r["condition_id"], r["metric"]): r
@@ -241,7 +253,7 @@ def evaluation(data, env, zh, figs):
     if e1:
         a(
             t(
-                f"All {len(e1)} scored runs matched the independent graph, including every digest and edge. Final PEL, delivery bindings and unpublished outbox were zero. This directly tests exact admission and persistence on this graph; other web workloads can have different failure and HTTP characteristics.",
+                f"All {len(e1)} scored runs matched the independent graph, including every digest and edge. Final PEL, delivery bindings and unpublished outbox were zero. This directly tests exact admission and persistence on this graph. Other web workloads can have different failure and HTTP characteristics.",
                 f"{len(e1)} 轮的页面、正文与边均逐项匹配。每轮终态 PEL、交付绑定和未发布 Outbox 均为零。这验证了该图上的精确准入与持久化结果。其他站点的故障和 HTTP 行为仍需独立测量。",
             )
         )
@@ -378,7 +390,7 @@ def evaluation(data, env, zh, figs):
     )
     a(
         t(
-            "Speedup divides by mean one-pair throughput, efficiency divides again by pair count. The total HTTP budget grows from 8 to 64 and total parser threads from 4 to 32. The same host also runs Redis, PostgreSQL and SimWeb. CPU occupancy, protocol synchronization and imbalance offer competing explanations; this design estimates the whole-system scaling curve.",
+            "Speedup divides by mean one-pair throughput, efficiency divides again by pair count. The total HTTP budget grows from 8 to 64 and total parser threads from 4 to 32. The same host also runs Redis, PostgreSQL and SimWeb. CPU occupancy, protocol synchronization and imbalance offer competing explanations. This design estimates the whole-system scaling curve.",
             "加速比以单组平均吞吐为分母，再除以组数得到并行效率。总 HTTP 并发预算从 8 增至 64，Parser 总线程数从 4 增至 32。Redis、PostgreSQL 和 SimWeb 共享这台物理机。CPU 占用、协议同步和工作量倾斜是相互竞争的解释，实验测得的是整体扩展曲线。",
         )
     )
@@ -416,7 +428,7 @@ def evaluation(data, env, zh, figs):
                 "成员与租约失效等待预计占用部分恢复时间。",
             ),
             t(
-                "On the same 20,000-page workload, arm at 20% progress; pause to inventory the real PEL, then kill one Fetcher or Parser without restart. Compare with four paired workers and no fault. Match each original stream, entry, task and stale session to successor claim and completion, including token for Fetchers.",
+                "On the same 20,000-page workload, arm at 20% progress, pause to inventory the real PEL, then kill one Fetcher or Parser without restart. Compare with four paired workers and no fault. Match each original stream, entry, task and stale session to successor claim and completion, including token for Fetchers.",
                 "相同 20,000 页靶场、4 组 Worker。在成功页达到 20% 后设置同步点，暂停目标以冻结 PEL 快照，强杀一个 Fetcher 或 Parser 并保持停机。与同配置无故障条件对照。按原 Stream、entry、task、会话关联接管及完成，Fetcher 另核对 token。",
             ),
         )
@@ -550,7 +562,7 @@ def evaluation(data, env, zh, figs):
         mod = value("E5", "4-5-modulo", "migration_fraction", 100)
         a(
             t(
-                f"At 4→5 nodes the 128-vnode ring moved {ring}% of partitions versus {mod}% with modulo. Ideal uniform references are 20% and 80%. Each cohort is deterministic and 64 discrete partitions give finite-input variation. These are authority transfers; Redis stream data stays in place.",
+                f"At 4→5 nodes the 128-vnode ring moved {ring}% of partitions versus {mod}% with modulo. Ideal uniform references are 20% and 80%. Each cohort is deterministic and 64 discrete partitions give finite-input variation. During these authority transfers Redis stream data stays in place.",
                 f"4→5 时，128 虚拟节点的一致性哈希平均迁移 {ring}% 分区，取模迁移 {mod}%。均匀分布理论参考值分别为 20% 和 80%。64 个离散分区会产生有限输入偏差，每个成员集合的结果是确定的。迁移发生在分区权限层，Redis 消息数据保留原位。",
             )
         )
@@ -577,7 +589,7 @@ def evaluation(data, env, zh, figs):
                 "弹性策略可能付出部分固定四副本的速度收益以降低副本占用。",
             ),
             t(
-                "Compare fixed 1, fixed 4 and KEDA 1–4 Parsers. All use three Fetchers, one parser worker and one prefetch per Pod, 120 ms additional batch delay, the same 2,400-page graph, source, CPU budgets and sealed seeds. Only elastic uses HPA; lag, PEL and lag freshness guards stay active.",
+                "Compare fixed 1, fixed 4 and KEDA 1–4 Parsers. All use three Fetchers, one parser worker and one prefetch per Pod, 120 ms additional batch delay, the same 2,400-page graph, source, CPU budgets and sealed seeds. KEDA controls only the elastic group, with its lag, PEL and lag freshness guards active.",
                 "固定 1、固定 4、KEDA 1–4 个 Parser 均使用相同 2,400 页、3 Fetcher、每 Pod 单 Worker 和单预取，并在每批加入相同 120 ms 实验延迟。种子封闭、资源配置相同。仅弹性组使用 HPA，保留 lag、PEL 与采样新鲜度保护。",
             ),
         )
@@ -606,7 +618,7 @@ def evaluation(data, env, zh, figs):
     if elastic is not None and fixed:
         a(
             t(
-                f"Mean desired replica occupancy for KEDA over business time plus a common 90 s tail was {fmt(elastic)} replica·s. Its relative change from the Fixed-4 mean was {fmt((elastic / fixed - 1) * 100)}%. These integrals use left-step observations; actual Pod and active-session integrals are retained separately. The synthetic batch wait is part of the workload.",
+                f"Mean desired replica occupancy for KEDA over business time plus a common 90 s tail was {fmt(elastic)} replica·s. Its relative change from the Fixed-4 mean was {fmt((elastic / fixed - 1) * 100)}%. These integrals use left-step observations. Actual Pod and active-session integrals are retained separately. The synthetic batch wait is part of the workload.",
                 f"业务期加统一 90 秒观测尾期，KEDA 平均期望副本占用为 {fmt(elastic)} 副本秒，相对固定 4 副本的变化为 {fmt((elastic / fixed - 1) * 100)}%。积分采用相邻观测的左端值，实际 Pod 与有效会话另行积分。该结论受实验批次延迟约束。",
             )
         )
@@ -621,6 +633,15 @@ def evaluation(data, env, zh, figs):
                 )
             )
     a(mdplots("E6"))
+    for name, measured in data["natural"]:
+        a(t("### Supplementary run without injected delay", "### 无人工延迟的单轮观察"))
+        a(
+            t(
+                f"With zero added parser wait, run `{name}` completed {fmt(measured['successful_pages'])} pages and {fmt(measured['observed_edges'])} edges in {fmt(measured['business_seconds'])} s. Peak desired and Ready Parsers were {fmt(measured['max_desired'])} and {fmt(measured['max_ready'])}. Peak measured lag + PEL was {fmt(measured['peak_delivery_work'])}. The three primary strategies above retain their common 120 ms delay. This additional observation has one sample.",
+                f"关闭解析附加等待后，`{name}` 用 {fmt(measured['business_seconds'])} 秒处理 {fmt(measured['successful_pages'])} 页及 {fmt(measured['observed_edges'])} 条边，全部通过独立校验。期望和就绪 Parser 峰值分别为 {fmt(measured['max_desired'])} 和 {fmt(measured['max_ready'])}，可测 lag + PEL 峰值为 {fmt(measured['peak_delivery_work'])}。上文三种主要策略均保持 120 ms 延迟，本项仅一次观察。",
+            )
+            + " [Protocol](../experiments/natural-load.md)"
+        )
     a(t("## E7. Exact and probabilistic admission", "## E7　精确与概率去重"))
     a(
         block(
@@ -665,7 +686,7 @@ def evaluation(data, env, zh, figs):
     )
     a(
         t(
-            "FPR uses disjoint negative queries as its denominator; direct coverage loss counts real first discoveries. The offline scorer also counts pages cut off from all observed paths. Bloom's key footprint excludes scheduler and audit storage. Experiments reuse deterministic admission order, so repeated coverage can have zero spread. Exact admission remains the production baseline for complete coverage.",
+            "FPR uses disjoint negative queries as its denominator. Direct coverage loss counts real first discoveries. The offline scorer also counts pages cut off from all observed paths. Bloom's key footprint excludes scheduler and audit storage. Experiments reuse deterministic admission order, so repeated coverage can have zero spread. Exact admission remains the production baseline for complete coverage.",
             "FPR 的分母是严格不相交的负例查询，直接覆盖损失计算真实首次发现时的误拒。离线对账另统计所有访问路径被阻断的页面。键内存仅计 Redis 结构，调度和审计也占用内存。重复遍历的准入顺序固定，因此覆盖率的轮间标准差可能为零。完整覆盖要求下，系统继续默认精确准入。",
         )
     )
@@ -685,7 +706,7 @@ def evaluation(data, env, zh, figs):
     a(t("## Cross-study interpretation", "## 综合讨论"))
     a(
         t(
-            "Compare within each experiment. E1 establishes correctness under fixed conditions. E2 isolates request and parsing work; E3 includes storage, coordination and delivery. E4 measures recovery of a specific original message, while E5 measures partition ownership. E6 adds a time-dependent resource decision. E7 isolates a decision where a space saving can have a measurable correctness cost.",
+            "Compare within each experiment. E1 establishes correctness under fixed conditions. E2 isolates request and parsing work. E3 includes storage, coordination and delivery. E4 measures recovery of a specific original message, while E5 measures partition ownership. E6 adds a time-dependent resource decision. E7 isolates a decision where a space saving can have a measurable correctness cost.",
             "E1 在固定条件下检验正确性。E2 分离网络和解析开销，E3 纳入共享存储与协调代价。E4 追踪具体原交付的恢复，E5 计算分区权限迁移。E6 在运行过程中调整资源，E7 让空间优化直接影响 URL 准入。因果解释应建立在各自实验内的对照上。",
         )
     )
@@ -704,7 +725,7 @@ def evaluation(data, env, zh, figs):
     )
     a(
         t(
-            "**Statistical scope.** Three replicates support descriptive comparisons. Sample SD conveys observed spread; no hypothesis test or population equivalence claim is made. Theory-based hash/FPR predictions and observed coverage answer different questions.",
+            "**Statistical scope.** Three replicates support descriptive comparisons. Sample SD conveys observed spread within this environment. Theory-based hash/FPR predictions and observed coverage answer different questions.",
             "**统计边界。** 每条件三轮适合描述性比较。标准差表示本机实测离散程度。研究未进行显著性检验，理论迁移比例、目标 FPR 和真实覆盖率分属不同层次。",
         )
     )
@@ -1054,7 +1075,7 @@ def delivery(root, data, env, cn, figures):
             )
         )
     else:
-        a("当前正式数据集中未记录失败或中断的尝试；前置环境检查与预实验单独保存。")
+        a("当前正式数据集中未记录失败或中断的尝试。前置环境检查与预实验单独保存。")
     a(
         "独立复核覆盖原始记录、条件完整性、计时窗口、故障关联、弹性与 Bloom 分母，以及图表坐标。 "
         + link(reviewers)
