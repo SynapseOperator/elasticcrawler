@@ -6,6 +6,7 @@
 *.csv
 !/experiments/results/*.csv
 !/experiments/results/figures/figure-data.csv
+!/experiments/supplementary/results/*.csv
 /artifacts/
 /experiments/output/
 /.env

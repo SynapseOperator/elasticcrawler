@@ -1,0 +1,34 @@
+baseline_revision = "f1aa641eb546f54fff2de2ae55c35927cae9261a"
+order_seed = 731
+batch_size = 8
+batch_wait_ms = 4
+
+[S3]
+profile = "configs/p7-scale.toml"
+pairs = 8
+repetitions = 3
+conditions = ["baseline", "async_commit", "batch_commit", "combined"]
+
+[S4Pause]
+profile = "configs/p7-scale.toml"
+pairs = 4
+repetitions = 3
+conditions = ["fetcher-pause"]
+
+[S4Kill]
+profile = "configs/p7-scale.toml"
+pairs = 4
+repetitions = 6
+conditions = ["fetcher-kill", "parser-kill"]
+
+[Net]
+profile = "configs/medium.toml"
+pairs = 4
+repetitions = 3
+conditions = ["net-baseline", "net-delay", "net-loss"]
+
+[Partition]
+profile = "configs/p7-scale.toml"
+pairs = 4
+repetitions = 3
+conditions = ["redis-partition"]

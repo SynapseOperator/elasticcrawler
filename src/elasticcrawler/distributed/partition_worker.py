@@ -103,6 +103,17 @@ async def partition_worker(
         result = await fetcher.fetch(task.canonical_url, authorize=authorize)
         if armed == b"fetch_fetched":
             await checkpoint(streams, "fetch_fetched", session, task.task_id, mid)
+        elif armed == b"fetch_fetched_capture" and result.error is None:
+            capture = replace(
+                Page.from_fetch(task, result, session),
+                frontier_id=mid,
+                owner_node=node_id,
+                fetch_session=session,
+                fencing_token=token,
+            )
+            await checkpoint(
+                streams, "fetch_fetched_capture", session, task.task_id, mid, capture=capture
+            )
         return result
 
     record("running")

@@ -25,6 +25,7 @@ from elasticcrawler.parser import ParseInput, parse_page
 from .contracts import Page
 from .failpoint import checkpoint
 from .parser_recovery import ParserRecovery
+from .persist_study import PersistStudy
 from .storage import Storage
 from .streams import LeaseLost, Streams
 
@@ -163,11 +164,18 @@ async def process_page(
     epoch: int | None = None,
     armed: str = "",
     metrics: dict | None = None,
+    study: PersistStudy | None = None,
 ) -> bool:
     """Resume from the committed SQL decision, including after uncertain COMMIT."""
+
+    def io(stage, fn, *args, **kwargs):
+        if study is not None:
+            return study.call(stage, fn, *args, **kwargs)
+        return asyncio.to_thread(fn, *args, **kwargs)
+
     if armed == "received":
         await checkpoint(streams, armed, consumer, page.task_id, mid)
-    committed = await asyncio.to_thread(storage.lookup, page.run_id, page.task_id)
+    committed = await io("lookup", storage.lookup, page.run_id, page.task_id)
     if committed is None:
         parsed = None
         if not page.error:
@@ -180,28 +188,37 @@ async def process_page(
                 metrics["parse_seconds"] += parsed.parse_seconds
         if armed == "before_sql":
             await checkpoint(streams, armed, consumer, page.task_id, mid)
-        committed = await asyncio.to_thread(storage.persist, page, parsed, consumer)
+        committed = (
+            await study.persist(page, parsed)
+            if study is not None
+            else await asyncio.to_thread(storage.persist, page, parsed, consumer)
+        )
         if armed == "after_sql":
             await checkpoint(streams, armed, consumer, page.task_id, mid)
     if not committed.published:
         grant = {"delivery": (mid, consumer, epoch)} if epoch is not None else {}
         links = committed.links
         if armed == "partial_admit" and len(links) >= 2:
-            await asyncio.to_thread(
-                streams.admit, links[:1], committed.canonical_url, committed.depth + 1, **grant
+            await io(
+                "admit",
+                streams.admit,
+                links[:1],
+                committed.canonical_url,
+                committed.depth + 1,
+                **grant,
             )
             await checkpoint(streams, armed, consumer, page.task_id, mid)
             links = links[1:]
-        await asyncio.to_thread(
-            streams.admit, links, committed.canonical_url, committed.depth + 1, **grant
+        await io(
+            "admit", streams.admit, links, committed.canonical_url, committed.depth + 1, **grant
         )
         if armed == "after_admit":
             await checkpoint(streams, armed, consumer, page.task_id, mid)
-        await asyncio.to_thread(storage.mark_published, page.run_id, page.task_id)
+        await io("mark_published", storage.mark_published, page.run_id, page.task_id)
         if armed == "after_mark":
             await checkpoint(streams, armed, consumer, page.task_id, mid)
     kwargs = {"delivery": (consumer, epoch)} if epoch is not None else {}
-    result = await asyncio.to_thread(streams.finish, mid, page, not committed.failed, **kwargs)
+    result = await io("finish", streams.finish, mid, page, not committed.failed, **kwargs)
     if armed == "after_finish":
         await checkpoint(streams, armed, consumer, page.task_id, mid)
     return result
@@ -221,6 +238,9 @@ async def _session_parser(
 ) -> None:
     streams, session = node.streams, node.consumer
     auth = ParserRecovery(streams)
+    study = PersistStudy.from_environment(db, session, prefetch)
+    if study is not None:
+        node.metrics["p71"] = study.metrics
     if not auth.register(name, session, member_ttl_ms):
         raise RuntimeError("Parser node name already registered or run closed")
     loop = asyncio.get_running_loop()
@@ -278,6 +298,7 @@ async def _session_parser(
                         epoch=epoch,
                         armed=armed,
                         metrics=node.metrics,
+                        study=study,
                     )
                     for mid, page, epoch in batch
                 ),
@@ -291,6 +312,8 @@ async def _session_parser(
                 else:
                     node.metrics["completed"] += outcome
             node.metrics.update(in_flight=0, batch_body_bytes=0)
+            if study is not None:
+                study.record_pool()
             node.record("running")
 
     data = asyncio.create_task(consume())
@@ -314,6 +337,8 @@ async def _session_parser(
             pass
         finally:
             auth.leave(name, session)
+            if study is not None:
+                await study.settle()
 
 
 async def parse_worker(

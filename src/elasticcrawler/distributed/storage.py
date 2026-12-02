@@ -146,87 +146,113 @@ class Storage:
         with self.pool.connection() as conn:
             return self._lookup(conn, run_id, task_id)
 
-    def persist(self, page: "Page", parsed: "ParsedPage | None", parser: str) -> Committed:
-        """Commit an immutable outcome, its edges and its intent before returning discoveries."""
+    def _insert_page(
+        self, conn, page: "Page", parsed: "ParsedPage | None", parser: str
+    ) -> Committed:
         failed = bool(page.error or (parsed is not None and parsed.error))
         if not failed and parsed is None:
             raise ValueError("a successful fetch requires a parsed page")
+        inserted = conn.execute(
+            """
+            INSERT INTO ec.outbox(run_id,task_id,canonical_url,depth,failed,published_at)
+            VALUES (%s,%s,%s,%s,%s,CASE WHEN %s THEN clock_timestamp() END)
+            ON CONFLICT DO NOTHING RETURNING task_id
+        """,
+            (page.run_id, page.task_id, page.canonical_url, page.depth, failed, failed),
+        ).fetchone()
+        if inserted is None:
+            # A concurrent winner may have different observations. Keep its page and edges.
+            committed = self._lookup(conn, page.run_id, page.task_id)
+            if committed is None or committed.canonical_url != page.canonical_url:
+                raise ValueError("outbox task ID and canonical URL identify different tasks")
+            return committed
+        common = (
+            page.run_id,
+            page.canonical_url,
+            page.task_id,
+            page.requested_url,
+            page.effective_url,
+            page.status,
+            page.depth,
+            page.fetch_attempts,
+            page.fetch_seconds,
+            page.fetcher,
+            parser,
+        )
+        links = ()
+        if failed:
+            conn.execute(
+                """
+                INSERT INTO ec.failures(run_id,canonical_url,task_id,requested_url,effective_url,
+                    status,depth,fetch_attempts,fetch_seconds,fetcher,parser,error,detail)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """,
+                (*common, page.error or "parse_error", parsed.error if parsed else None),
+            )
+        else:
+            links = parsed.links
+            conn.execute(
+                """
+                INSERT INTO ec.pages(run_id,canonical_url,task_id,requested_url,effective_url,
+                    status,depth,fetch_attempts,fetch_seconds,fetcher,parser,content_type,
+                    body_bytes,body_sha256,parse_seconds,parse_status)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """,
+                (
+                    *common,
+                    page.content_type,
+                    parsed.body_bytes,
+                    parsed.body_sha256,
+                    parsed.parse_seconds,
+                    parsed.parse_status,
+                ),
+            )
+            if links:
+                conn.execute(
+                    """
+                    INSERT INTO ec.edges(run_id,source_url,destination_url)
+                    SELECT %s,%s,unnest(%s::text[])
+                """,
+                    (page.run_id, page.canonical_url, list(links)),
+                )
+        return Committed(
+            page.run_id, page.task_id, page.canonical_url, page.depth, failed, failed, links
+        )
+
+    def persist(self, page: "Page", parsed: "ParsedPage | None", parser: str) -> Committed:
+        """Commit an immutable outcome, its edges and its intent before returning discoveries."""
         try:
             with self.pool.connection() as conn:
-                inserted = conn.execute(
-                    """
-                    INSERT INTO ec.outbox(run_id,task_id,canonical_url,depth,failed,published_at)
-                    VALUES (%s,%s,%s,%s,%s,CASE WHEN %s THEN clock_timestamp() END)
-                    ON CONFLICT DO NOTHING RETURNING task_id
-                """,
-                    (page.run_id, page.task_id, page.canonical_url, page.depth, failed, failed),
-                ).fetchone()
-                if inserted is None:
-                    # A concurrent winner may have different observations. Keep its page and edges.
-                    committed = self._lookup(conn, page.run_id, page.task_id)
-                    if committed is None or committed.canonical_url != page.canonical_url:
-                        raise ValueError(
-                            "outbox task ID and canonical URL identify different tasks"
-                        )
-                    return committed
-                common = (
-                    page.run_id,
-                    page.canonical_url,
-                    page.task_id,
-                    page.requested_url,
-                    page.effective_url,
-                    page.status,
-                    page.depth,
-                    page.fetch_attempts,
-                    page.fetch_seconds,
-                    page.fetcher,
-                    parser,
-                )
-                links = ()
-                if failed:
-                    conn.execute(
-                        """
-                        INSERT INTO ec.failures(run_id,canonical_url,task_id,requested_url,effective_url,
-                            status,depth,fetch_attempts,fetch_seconds,fetcher,parser,error,detail)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    """,
-                        (*common, page.error or "parse_error", parsed.error if parsed else None),
-                    )
-                else:
-                    links = parsed.links
-                    conn.execute(
-                        """
-                        INSERT INTO ec.pages(run_id,canonical_url,task_id,requested_url,effective_url,
-                            status,depth,fetch_attempts,fetch_seconds,fetcher,parser,content_type,
-                            body_bytes,body_sha256,parse_seconds,parse_status)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    """,
-                        (
-                            *common,
-                            page.content_type,
-                            parsed.body_bytes,
-                            parsed.body_sha256,
-                            parsed.parse_seconds,
-                            parsed.parse_status,
-                        ),
-                    )
-                    if links:
-                        conn.execute(
-                            """
-                            INSERT INTO ec.edges(run_id,source_url,destination_url)
-                            SELECT %s,%s,unnest(%s::text[])
-                        """,
-                            (page.run_id, page.canonical_url, list(links)),
-                        )
-                return Committed(
-                    page.run_id, page.task_id, page.canonical_url, page.depth, failed, failed, links
-                )
+                return self._insert_page(conn, page, parsed, parser)
         except psycopg.OperationalError:
             # COMMIT may have succeeded before the client lost its connection.
             committed = self.lookup(page.run_id, page.task_id)
             if committed is None:
                 raise
             return committed
+
+    def persist_batch(
+        self, items: list[tuple["Page", "ParsedPage | None"]], parser: str
+    ) -> list[Committed]:
+        """P7.1 experiment. Commit a bounded group in stable lock order, returning input order."""
+        order = sorted(range(len(items)), key=lambda i: (items[i][0].run_id, items[i][0].task_id))
+        try:
+            with self.pool.connection() as conn:
+                written = {i: self._insert_page(conn, *items[i], parser) for i in order}
+            return [written[i] for i in range(len(items))]
+        except psycopg.OperationalError:
+            # A competitor may already have committed a subset before a rolled-back attempt.
+            # Only report success when the whole requested group is independently confirmed.
+            with self.pool.connection() as conn:
+                recovered = [self._lookup(conn, page.run_id, page.task_id) for page, _ in items]
+            if any(r is None for r in recovered):
+                raise
+            if any(
+                r.canonical_url != page.canonical_url
+                for (page, _), r in zip(items, recovered, strict=True)
+            ):
+                raise ValueError("outbox task ID and canonical URL identify different tasks")
+            return recovered
 
     def mark_published(self, run_id: str, task_id: str) -> None:
         with self.pool.connection() as conn:
