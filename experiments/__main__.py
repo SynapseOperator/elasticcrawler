@@ -88,6 +88,8 @@ def main(argv=None):
             print(f"{name:16} {code}")
         return 0
     if args.command in {"plan", "status", "run"}:
+        if not args.experiment and (args.condition is not None or args.rep is not None):
+            cli.error("select --experiment when filtering by condition or repetition")
         names = [args.experiment] if args.experiment else list(STUDIES)
         if args.command == "plan":
             primary = matrix()
@@ -106,11 +108,15 @@ def main(argv=None):
                 print(*row)
             return 0
         commands = []
-        for name in names:
-            script, flag = (
-                ("p7.py", "--experiment") if name in MAIN else ("p7_supplementary.py", "--study")
-            )
-            cmd = ["scripts/" + script, args.command, flag, STUDIES[name]]
+        for studies, script, flag in (
+            (MAIN, "p7.py", "--experiment"),
+            (SUPPLEMENT, "p7_supplementary.py", "--study"),
+        ):
+            if args.experiment and args.experiment not in studies:
+                continue
+            cmd = ["scripts/" + script, args.command]
+            if args.experiment:
+                cmd += [flag, studies[args.experiment]]
             if args.condition is not None:
                 cmd += ["--condition", args.condition]
             if args.rep is not None:
@@ -138,7 +144,8 @@ def main(argv=None):
         extra = OUTPUT / "supplementary"
         # The legacy table/figure writers read and write beside their input CSVs.
         for source in (SPEC / "results").glob("*.csv"):
-            shutil.copyfile(source, extra / source.name)
+            if source.name != "summary.csv":
+                shutil.copyfile(source, extra / source.name)
         commands = [
             ["scripts/p7_publish.py", "redraw", "--output", str(OUTPUT / "primary")],
             ["scripts/p7_supplementary.py", "redraw"],

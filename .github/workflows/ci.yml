@@ -34,7 +34,7 @@ jobs:
         run: make test
       - name: Reproduce a P7 ring comparison and re-read its raw evidence
         run: |
-          .venv/bin/python scripts/p7.py run --experiment E5 --condition 4-5-ring-128 --rep 1
+          .venv/bin/python -m experiments run --experiment hashing --condition 4-5-ring-128 --rep 1
           .venv/bin/python scripts/p7_analysis.py --root artifacts/p7 --output artifacts/p7/summary
       - name: Verify published statistics and regenerate the figures from the compact dataset
         run: |

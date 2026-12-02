@@ -1,5 +1,6 @@
 # Private inputs, generated datasets and local evidence
 *.docx
+*.pptx
 *.pdf
 *.jsonl
 *.ndjson

@@ -10,7 +10,8 @@
 | P5 | Read-only console, Prometheus and five provisioned Grafana dashboards | Inspect seeded work, partition handoff, real Worker failures, backlog and scored SQL exports. [Reproduce the monitoring trials](demo.md) |
 | P6 | Kubernetes workloads and KEDA | Observe external metrics, Pod readiness, application membership, actual message processing and full SQL reconciliation. [Local cluster](kubernetes.md) |
 | P7 | E1–E7 trials and analysis | Frozen conditions, independent full-graph reconciliation, per-trial observations and sample variance |
-| P8 | Consolidation, technical report and demonstration | Independent reproduction from a clean checkout |
+| P7.1 | Supplementary performance attribution, worker and network faults, protocol arguments and a bounded lease model | [39 valid measurements and one calibration failure](supplementary-evaluation.md) · [Model outcomes and witnesses](../formal/lease-fencing/README.md) |
+| P8 | Feature freeze, reproducible release and local course delivery | [Clean reproduction](reproduction.md), [implementation and test index](mechanisms.md), [first release notes](releases/v0.1.0.md) |
 
 ## Quantitative experiments
 
