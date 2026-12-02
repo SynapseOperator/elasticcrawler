@@ -1,14 +1,13 @@
 """Package validated measurements for publication and reproduce them offline."""
 
 import argparse
-import csv
-import io
 import json
 import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from p7_analysis import ROOT, aggregate, load_trials, verify_figure_data
+from p7_public_tables import COUNTERS, check_supplements, pack_supplements, read_table, table
 
 META = (
     "experiment_id",
@@ -25,31 +24,6 @@ META = (
     "matrix_sha256",
     "seed",
 )
-COUNTERS = (
-    "at_ms",
-    "succeeded",
-    "pages_backlog",
-    "pages_pel",
-    "lag",
-    "pel",
-    "backlog",
-    "desired",
-    "pods",
-    "sessions",
-)
-
-
-def table(rows, columns):
-    out = io.StringIO(newline="")
-    writer = csv.DictWriter(out, columns, lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(rows)
-    return out.getvalue()
-
-
-def read_table(path):
-    with path.open(encoding="utf8", newline="") as stream:
-        return list(csv.DictReader(stream))
 
 
 def compact_trials(records):
@@ -145,6 +119,22 @@ def pack(root, out, matrix, allow_partial):
     public_rows = read_trials(out)
     for name, data in stats_tables(public_rows, matrix).items():
         (out / name).write_text(data, encoding="utf8", newline="")
+    ttl, natural = pack_supplements(root, out, aliases)
+    supplementary = (
+        "The supplementary studies use a separate denominator from the primary matrix.\n\n"
+    )
+    if ttl:
+        supplementary += (
+            "- [TTL attempts](e4-ttl-trials.csv) and [summary](e4-ttl-summary.csv) compare "
+            "three session/lease lifetime regimes. Default rows reuse the original E4 Fetcher "
+            "observations with matching aliases. Short and long rows are separate trials.\n"
+        )
+    if natural:
+        supplementary += (
+            f"- [Natural-load measurements](e6-natural.csv) and [time series](e6-natural-timeline.csv) "
+            f"contain {natural} exploratory KEDA observation(s) with zero artificial parser delay. "
+            "Recalculate desired replica-, Pod- and session-seconds in both windows from the samples.\n"
+        )
     figures(out, out / "figures", public_rows)
     (out / "README.md").write_text(
         f"# P7 public research data\n\n{valid} of {planned} planned replicates or member cohorts "
@@ -165,7 +155,8 @@ def pack(root, out, matrix, allow_partial):
         "Redis milliseconds relative to the fault sample (E4) or business start (E6). "
         "Unknown measurements are empty. Parser Pods count nonterminal Pods.\n"
         "- [Figures and source coordinates](figures/README.md) include PNG and SVG.\n\n"
-        "From the repository root, install the pinned analysis dependency and reproduce "
+        + (supplementary + "\n" if ttl or natural else "")
+        + "From the repository root, install the pinned analysis dependency and reproduce "
         "the tables and figures using only these CSVs and the committed matrix. The command "
         "also compares the recalculated statistics and coordinates with the published tables.\n\n"
         "```shell\npython -m pip install -r experiments/requirements-analysis.txt\n"
@@ -186,6 +177,7 @@ def redraw(source, out, matrix):
         if (source / name).read_text(encoding="utf8") != data:
             raise ValueError(f"published {name} differs from independent trial reduction")
         (out / name).write_text(data, encoding="utf8", newline="")
+    check_supplements(source, out)
     figures(source, out / "figures", records)
     if read_table(out / "figures/figure-data.csv") != read_table(
         source / "figures/figure-data.csv"

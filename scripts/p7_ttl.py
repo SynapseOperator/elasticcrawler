@@ -4,7 +4,6 @@ import argparse
 import csv
 import hashlib
 import random
-import statistics
 import subprocess
 import sys
 import tomllib
@@ -13,24 +12,9 @@ from pathlib import Path
 
 from p7 import OUT, ROOT, exclusive, read, reconcile_interrupted, save, utc
 from p7_compose import Trial
+from p7_public_tables import OUTCOMES, ttl_summary
 
 PROTOCOL = ROOT / "experiments/e4-ttl.toml"
-OUTCOMES = (
-    "detection_ms",
-    "takeover_ms",
-    "first_recovery_ms",
-    "drain_ms",
-    "recoveries",
-    "other_expired_sessions",
-    "heartbeats_per_second",
-    "renewals_per_second",
-    "redis_commands_per_second",
-    "duplicate_page_requests",
-    "business_seconds",
-    "coverage",
-    "missing_pages",
-    "duplicate_edge_records",
-)
 
 
 def tuning(spec, condition):
@@ -182,26 +166,7 @@ def summarize(spec):
             ],
         )
         writer.writeheader()
-        for c in ("short", "default", "long"):
-            group = [x for x in raw if x["condition"] == c]
-            valid = [x for x in group if x["status"] == "valid"]
-            if len({x["replicate"] for x in valid}) != len(valid):
-                raise ValueError("duplicate valid TTL replicate")
-            for k in OUTCOMES:
-                values = [x[k] for x in valid if x[k] is not None]
-                writer.writerow(
-                    dict(
-                        condition=c,
-                        metric=k,
-                        n=len(values),
-                        mean=statistics.mean(values) if values else None,
-                        sample_sd=statistics.stdev(values) if len(values) > 1 else None,
-                        median=statistics.median(values) if values else None,
-                        min=min(values, default=None),
-                        max=max(values, default=None),
-                        failed=sum(x["status"] in {"failed", "interrupted"} for x in group),
-                    )
-                )
+        writer.writerows(ttl_summary(raw))
     print(f"Retained {len(raw)} default and supplementary attempts.")
 
 
