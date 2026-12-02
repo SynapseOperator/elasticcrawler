@@ -85,6 +85,8 @@ def conditions(matrix):
 
 
 def units(metric):
+    if metric.endswith("_complete_samples"):
+        return "count"
     if metric == "wrong_body_bytes":
         return "count"  # pages whose observed byte length differs from truth
     if metric in {"start_ms", "close_ms"}:
