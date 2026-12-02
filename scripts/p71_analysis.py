@@ -3,14 +3,16 @@
 import csv
 import json
 import math
+import os
 import statistics
 import tomllib
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from p7 import read, save
 from p7_supplementary import OUT, SPEC, fingerprint, schedule, verified_study
 
-PUBLIC = SPEC / "results"
+PUBLIC = Path(os.environ.get("EC_SUPPLEMENTARY_RESULTS", SPEC / "results"))
 
 
 def normalize_svg(path):
@@ -147,6 +149,7 @@ def check_public():
     if expected != published:
         raise ValueError("summary.csv differs from independent trial observations")
     print(f"Verified {len(valid)} cells, {len(trials)} attempts and {len(expected)} statistics")
+    return expected
 
 
 def analyze():
