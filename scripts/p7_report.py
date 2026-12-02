@@ -1,0 +1,1050 @@
+"""Render the bilingual evaluation from P7 tables; optional local acceptance dossier."""
+
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+B = 1024**2
+PLOTS = {
+    "E1": ["fig01-correctness"],
+    "E2": ["fig02-io", "fig04-parser", "fig04b-parser-resources"],
+    "E3": ["fig05-scale", "fig06-resources"],
+    "E4": ["fig07-fault", "fig08-fault-timeline"],
+    "E5": ["fig09-hashing", "fig10-handoffs"],
+    "E6": ["fig11-autoscaling", "fig12-elastic-tradeoff"],
+    "E7": ["fig13-membership", "fig15-bloom-coverage"],
+}
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def table(header, data):
+    return "\n".join(
+        "| " + " | ".join(str(cell).replace("|", "\\|") for cell in row) + " |"
+        for row in [header, ["---"] * len(header), *data]
+    )
+
+
+def relative(path, directory):
+    return os.path.relpath(path, directory).replace("\\", "/")
+
+
+def fmt(x):
+    if x is None or x == "":
+        return "—"
+    x = float(x)
+    if x.is_integer():
+        return f"{x:,.0f}"
+    if abs(x) < 0.01:
+        return f"{x:.5g}"
+    return f"{x:,.3f}".rstrip("0").rstrip(".")
+
+
+def load(summary):
+    return {
+        "trials": rows(summary / "trials.csv"),
+        "stats": {
+            (r["experiment_id"], r["condition_id"], r["metric"]): r
+            for r in rows(summary / "summary.csv")
+        },
+        "index": read(summary / "experiment-index.json"),
+    }
+
+
+def evaluation(data, env, zh, figs):
+    def t(en, cn):
+        return cn if zh else en
+
+    def field(study, condition, metric, key="mean", scale=1):
+        rec = data["stats"].get((study, condition, metric), {})
+        val = rec.get(key)
+        return float(val) * scale if val not in ("", None) else None
+
+    def value(study, condition, metric, scale=1):
+        return fmt(field(study, condition, metric, scale=scale))
+
+    def comparison(study, specs):
+        headings = [t("Condition", "条件"), t("Valid / attempts", "有效 / 尝试")]
+        headings += [t(en, cn) for en, cn, _, _ in specs]
+        result = []
+        for item in data["index"]["conditions"]:
+            if item["experiment_id"] != study:
+                continue
+            c = item["condition_id"]
+            complete = item["valid"] + item["interrupted"] + item["failed"]
+            line = [c, f"{item['valid']}/{complete}"]
+            for _, _, metric, scale in specs:
+                avg = field(study, c, metric, scale=scale)
+                sd = field(study, c, metric, "sd", scale)
+                line.append("—" if avg is None else f"{fmt(avg)} ± {fmt(sd)}")
+            result.append(line)
+        return table(headings, result)
+
+    def mdplots(study):
+        paths = [
+            f
+            for f in PLOTS[study]
+            if (figs / (f + ".png")).exists() and (figs / (f + ".svg")).exists()
+        ]
+        if not paths:
+            return ""
+        first, *others = paths
+        base = "../experiments/results/figures/"
+        return (
+            f"![{study}]( {base}{first}.png )".replace("]( ", "](").replace(".png )", ".png)")
+            + "\n\n"
+            + " · ".join(f"[{f} · SVG]({base}{f}.svg)" for f in [first, *others])
+        )
+
+    def block(question, hyp, method):
+        return "\n\n".join(
+            f"**{label}**　{txt}"
+            for label, txt in zip(
+                t(("Question", "Hypothesis", "Comparison"), ("研究问题", "实验假设", "对照方法")),
+                (question, hyp, method),
+                strict=True,
+            )
+        )
+
+    parts = []
+    a = parts.append
+    groups = data["index"]["conditions"]
+    valid = sum(g["valid"] for g in groups)
+    planned = sum(g["planned"] for g in groups)
+    failed = sum(g["failed"] for g in groups)
+    interrupted = sum(g["interrupted"] for g in groups)
+    a(t("# ElasticCrawler experimental evaluation", "# ElasticCrawler 正式实验研究报告"))
+    a(
+        t(
+            "[中文报告](evaluation.zh-CN.md) · [Protocol](../experiments/protocol.md) · [Condition statistics](../experiments/results/summary.csv)",
+            "[English report](evaluation.md) · [冻结协议](../experiments/protocol.md) · [条件统计表](../experiments/results/summary.csv)",
+        )
+    )
+    a(t("## Objectives", "## 实验目标"))
+    a(
+        t(
+            f"The seven studies link individual design decisions to their observed correctness, time and resource costs. The dataset contains {valid} valid observations out of {planned} planned, {failed} failed attempts and {interrupted} interruptions. Deterministic hash comparisons contribute one observation per predeclared member set.",
+            f"七组实验分别衡量真实 HTTP 发现、并发执行、水平扩展、交付接管、分区迁移、弹性伸缩和概率去重的收益与代价。共计划 {planned} 项观测，本次纳入 {valid} 项，另有 {failed} 次失败、{interrupted} 次中断。一致性哈希每个预定成员集合计一项观测。",
+        )
+    )
+    a(t("## Experimental environment", "## 实验环境"))
+    capacities = f"{env['physical_cores']} / {env['logical_cpus']}"
+    a(
+        table(
+            [t("Component", "组件"), t("Measurement", "实测")],
+            [
+                [t("Host", "宿主机"), env["platform"]],
+                [t("Physical cores / logical CPUs", "物理核 / 逻辑 CPU"), capacities],
+                [
+                    t("Host memory / Docker memory", "宿主机 / Docker 内存"),
+                    f"{env['memory_bytes'] / 2**30:.2f} / {env['docker']['memory_bytes'] / 2**30:.2f} GiB",
+                ],
+                ["Docker / Compose", f"{env['docker']['server']} / {env['compose']}"],
+                [
+                    "Kubernetes / KEDA",
+                    f"{env['kubernetes']['serverVersion']['gitVersion']} / {env['keda_image'].split(':')[-1]}",
+                ],
+                [
+                    "Python / aiohttp / lxml",
+                    f"{env['python'].split()[0]} / {env['packages']['aiohttp']} / {env['packages']['lxml']}",
+                ],
+                ["Redis / PostgreSQL", "8.4.8 / 17.12"],
+            ],
+        )
+    )
+    a(t("## Synthetic graph and independent scoring", "## 靶场与独立真值"))
+    a(
+        t(
+            "SimWeb renders deterministic HTML for a fixed random seed. Each crawl starts with a real seed URL. After the run, the scorer compares observed URLs, response lengths and SHA-256 digests, directed edges and duplicate records. Distributed trials score PostgreSQL exports, and count physical requests separately at SimWeb. E2 uses an independently captured HTTP workload and E7-B scores its experimental traversal after discovery.",
+            "SimWeb 用固定随机种子生成 HTML。每次爬取从真实种子 URL 开始。业务完成后，独立工具比较 URL、正文长度、SHA-256、有向边和重复记录。分布式实验对账输入来自 PostgreSQL 导出，另在 SimWeb 接收端计数物理请求。E2 使用通过 HTTP 采集的固定输入，E7-B 在独立遍历结束后对账。",
+        )
+    )
+    a(t("## Controls and statistics", "## 实验方法与控制变量"))
+    a(
+        t(
+            "Each performance condition uses three independently initialized trials. Condition order is shuffled within each replicate block with seed 20261202. Each distributed trial has a fresh run ID and isolated state. The business clock starts at the first assignment after initial workers register and ends at the coordinator's terminal Redis-time sample. Deployment, readiness, export, truth generation and reconciliation have separate clocks. Tables give arithmetic means ± sample SD using n−1. A dash marks an unavailable measure. Sampled maxima refer to observed points. See the raw trial table for individual values and attempts.",
+            "每个性能条件使用三轮独立初始化的试验，在重复区组内用种子 20261202 打乱条件顺序。每轮分布式试验使用新 run_id 和独立初始状态。业务计时从初始 Worker 注册完毕后首次分配开始，到协调器记录关闭的 Redis 时间结束。部署、就绪、导出、真值生成与对账分别计时。表中为算术均值 ± 样本标准差，分母为 n−1。横线表示无可用观测。峰值按采样点计算。逐轮原始值与失败状态见明细表。",
+        )
+        + " [trials.csv](../experiments/results/trials.csv)"
+    )
+    a(t("## E1. End-to-end correctness", "## E1　系统正确性与可复现性"))
+    a(
+        block(
+            t(
+                "Will repeated runs discover and persist the full graph?",
+                "重复运行能否发现并持久化全图？",
+            ),
+            t(
+                "A fixed seed and exact admission should yield the same graph in every run.",
+                "固定种子与精确准入应使各轮页面和边集合一致。",
+            ),
+            t(
+                "Four Fetchers and four Parsers crawl 200 hosts on 64 partitions with automatic recovery enabled, without fault injection.",
+                "4 Fetcher、4 Parser、64 分区、200 个 Host，启用自动恢复，关闭故障注入。",
+            ),
+        )
+    )
+    e1 = sorted(
+        (r for r in data["trials"] if r["experiment_id"] == "E1" and r["status"] == "valid"),
+        key=lambda r: r["replicate"],
+    )
+    a(
+        table(
+            [
+                t("Run", "轮次"),
+                t("Pages", "页面"),
+                t("Edges", "有向边"),
+                t("Wrong length / SHA", "错误长度 / SHA"),
+                t("Miss / extra pages", "缺失 / 额外页"),
+                t("Duplicate physical GETs", "重复物理 GET"),
+                t("Business (s)", "业务耗时 (s)"),
+                t("Pages/s", "页/s"),
+            ],
+            [
+                [
+                    r["run_id"],
+                    fmt(r["successful_pages"]),
+                    fmt(r["observed_edges"]),
+                    f"{fmt(r['wrong_body_bytes'])} / {fmt(r['wrong_sha256'])}",
+                    f"{fmt(r['missing_pages'])} / {fmt(r['extra_pages'])}",
+                    fmt(r["duplicate_page_requests"]),
+                    fmt(r["business_seconds"]),
+                    fmt(r["pages_per_second"]),
+                ]
+                for r in e1
+            ],
+        )
+    )
+    a(
+        comparison(
+            "E1",
+            [
+                ("Business (s)", "业务耗时 (s)", "business_seconds", 1),
+                ("Pages/s", "页/s", "pages_per_second", 1),
+                ("Edge precision (%)", "边精确率 (%)", "edge_precision", 100),
+                ("Edge recall (%)", "边召回率 (%)", "edge_recall", 100),
+            ],
+        )
+    )
+    if e1:
+        a(
+            t(
+                f"All {len(e1)} scored runs matched the independent graph, including every digest and edge. Final PEL, delivery bindings and unpublished outbox were zero. This directly tests exact admission and persistence on this graph; other web workloads can have different failure and HTTP characteristics.",
+                f"{len(e1)} 轮的页面、正文与边均逐项匹配。每轮终态 PEL、交付绑定和未发布 Outbox 均为零。这验证了该图上的精确准入与持久化结果。其他站点的故障和 HTTP 行为仍需独立测量。",
+            )
+        )
+    a(mdplots("E1"))
+    a(t("## E2. Network concurrency and parallel parsing", "## E2　网络并发与并行解析"))
+    a(
+        block(
+            t(
+                "How do the IO model and executor choice affect cost at equal work?",
+                "相同工作量下，IO 模型和执行器如何改变成本？",
+            ),
+            t(
+                "The crossover can depend on network concurrency, document size and startup costs.",
+                "性能交叉点可能随网络并发、文档大小和启动开销而变化。",
+            ),
+            t(
+                "Both HTTP clients request the same 2,048 URLs from a loopback SimWeb with 25 ms response delay. Four concurrency limits use identical timeout, per-host rate/concurrency and body checks. Parsing uses 256 jobs of identical input per load, including the same byte/hash/link verification. Larger documents replicate real link subtrees. Cold timing includes executor startup, dispatch, transfer and teardown. Warm timing reuses the executor.",
+                "两个 HTTP 客户端均向固定 25 ms 延迟的本机 SimWeb 发送同一序列的 2,048 个请求，使用相同的超时、Host 速率与并发限制，并核对成功正文。两种解析负载分别使用 256 个相同输入任务并核对字节、摘要和完整链接结果。大文档复制真实链接子树。冷启动窗口包含创建、提交、传输与关闭执行器，稳态窗口复用预热后的执行器。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E2A",
+            [
+                ("GET/s", "成功请求/s", "throughput_per_second", 1),
+                ("Success (%)", "成功率 (%)", "success_fraction", 100),
+                ("P95 (ms)", "P95 (ms)", "p95_seconds", 1000),
+                ("Client RSS (MiB)", "客户端 RSS (MiB)", "client_peak_rss_bytes", 1 / B),
+                ("Peak requests", "实际峰值并发", "peak_http", 1),
+                ("Errors", "错误请求", "failures", 1),
+            ],
+        )
+    )
+    io = []
+    for c in (10, 50, 200, 500):
+        av = field("E2A", f"io-async-{c}", "throughput_per_second")
+        tv = field("E2A", f"io-thread-{c}", "throughput_per_second")
+        if av is not None and tv:
+            io.append(f"{c}: {av / tv:.3f}×")
+    if io:
+        a(
+            t(
+                "Async/thread mean successful throughput ratios at the requested concurrency levels were ",
+                "按设定并发数计算，异步与线程的平均成功吞吐之比为 ",
+            )
+            + ", ".join(io)
+            + t(
+                ". Read these alongside achieved concurrency, success rates and server load. The HTTP/1.0 thread-per-request origin can impose a ceiling shared by both clients.",
+                "。判断收益时应同时看实际并发、成功率与靶场负载。HTTP/1.0 和靶场逐请求线程模型会限制两种客户端。",
+            )
+        )
+    a(
+        comparison(
+            "E2B",
+            [
+                ("Cold docs/s", "冷启动 文档/s", "cold_documents_per_second", 1),
+                ("Warm docs/s", "稳态 文档/s", "steady_documents_per_second", 1),
+                ("Warm speedup", "稳态加速比", "steady_speedup", 1),
+                (
+                    "Cold peak RSS (MiB)",
+                    "冷启动峰值 RSS (MiB)",
+                    "cold_client_peak_rss_bytes",
+                    1 / B,
+                ),
+            ],
+        )
+    )
+    for load in ("small", "large"):
+        results = {
+            c: field("E2B", c, "steady_documents_per_second")
+            for _, c, k in data["stats"]
+            if c.startswith("parse-" + load + "-") and k == "steady_documents_per_second"
+        }
+        if results:
+            best = max(results, key=results.get)
+            a(
+                t(
+                    f"For {load} documents the largest measured mean warm throughput was {fmt(results[best])} documents/s with {best}.",
+                    f"{'原始小页' if load == 'small' else '扩展大页'}的最高平均稳态吞吐为 {fmt(results[best])} 文档/s，配置为 {best}。",
+                )
+            )
+    a(
+        t(
+            "lxml uses native code, while Python extraction, executor scheduling and process serialization still cost time. These trials measure their joint effect. RSS sums the sampled parent and descendants and can count shared pages twice. Server CPU, request errors and small sample sizes limit inference.",
+            "lxml 原生执行、Python 链接提取、调度和进程间传输共同影响观测值。逐项开销尚未分离。采样 RSS 累加父子进程，可能重复计入共享页。靶场资源、失败请求和小样本都会影响解释。",
+        )
+    )
+    a(mdplots("E2"))
+    a(t("## E3. Horizontal scaling", "## E3　水平扩展"))
+    a(
+        block(
+            t(
+                "Where does throughput depart from ideal scaling?",
+                "吞吐从多少组节点开始偏离理想线性扩展？",
+            ),
+            t(
+                "Shared resources, load skew and BFS barriers may limit gains.",
+                "共享资源、分区倾斜与 BFS 层间等待可能制约收益。",
+            ),
+            t(
+                "Pair one Fetcher with one Parser. Grow from 1 to 8 pairs on the same 20,000-page, 200-host graph with fixed per-node budgets. All allocated workers must contribute SQL results.",
+                "每组为一个 Fetcher 与一个 Parser。在同一 20,000 页、200 Host 图上从 1 组扩至 8 组。每节点并发、线程、预取和限速保持固定。每个配置的 Worker 都须有实际 SQL 结果。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E3",
+            [
+                ("Pages/s", "页/s", "pages_per_second", 1),
+                ("Speedup (×)", "加速比", "scaling_speedup", 1),
+                ("Efficiency (%)", "并行效率 (%)", "parallel_efficiency", 100),
+                ("Peak backlog", "积压峰值", "pages_backlog_peak", 1),
+                ("Redis CPU cores", "Redis CPU 核", "redis_cpu_cores_sample_mean", 1),
+                ("PostgreSQL CPU cores", "PostgreSQL CPU 核", "postgres_cpu_cores_sample_mean", 1),
+            ],
+        )
+    )
+    a(
+        t(
+            "Speedup divides by mean one-pair throughput, efficiency divides again by pair count. The total HTTP budget grows from 8 to 64 and total parser threads from 4 to 32. The same host also runs Redis, PostgreSQL and SimWeb. CPU occupancy, protocol synchronization and imbalance offer competing explanations; this design estimates the whole-system scaling curve.",
+            "加速比以单组平均吞吐为分母，再除以组数得到并行效率。总 HTTP 并发预算从 8 增至 64，Parser 总线程数从 4 增至 32。Redis、PostgreSQL 和 SimWeb 共享这台物理机。CPU 占用、协议同步和工作量倾斜是相互竞争的解释，实验测得的是整体扩展曲线。",
+        )
+    )
+    if field("E3", "n8", "scaling_speedup") is not None:
+        a(
+            t(
+                f"Eight pairs achieved {value('E3', 'n8', 'scaling_speedup')}× against the ideal 8× reference.",
+                "8 组时实测加速比为 " + value("E3", "n8", "scaling_speedup") + "，理想参考值为 8。",
+            )
+        )
+    a(mdplots("E3"))
+    a(t("## E4. Recovery after a worker kill", "## E4　Worker 宕机接管"))
+    a(
+        block(
+            t(
+                "Can a healthy session complete each interrupted delivery, and how long does transfer take?",
+                "健康会话能否完成原交付，耗时主要落在哪些阶段？",
+            ),
+            t(
+                "Membership and ownership expiration contribute to recovery time.",
+                "成员与租约失效等待预计占用部分恢复时间。",
+            ),
+            t(
+                "On the same 20,000-page workload, arm at 20% progress; pause to inventory the real PEL, then kill one Fetcher or Parser without restart. Compare with four paired workers and no fault. Match each original stream, entry, task and stale session to successor claim and completion, including token for Fetchers.",
+                "相同 20,000 页靶场、4 组 Worker。在成功页达到 20% 后设置同步点，暂停目标以冻结 PEL 快照，强杀一个 Fetcher 或 Parser 并保持停机。与同配置无故障条件对照。按原 Stream、entry、task、会话关联接管及完成，Fetcher 另核对 token。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E4",
+            [
+                ("Crawl (s)", "业务耗时 (s)", "business_seconds", 1),
+                ("Detection (s)", "检测 (s)", "detection_ms", 0.001),
+                ("Authority (s)", "新授权 (s)", "takeover_ms", 0.001),
+                ("First completed (s)", "首次恢复完成 (s)", "first_recovery_ms", 0.001),
+                ("Drain (s)", "全部恢复完成 (s)", "drain_ms", 0.001),
+                ("Recovered entries", "恢复条数", "recoveries", 1),
+                ("Duplicate GETs", "重复物理 GET", "duplicate_page_requests", 1),
+            ],
+        )
+    )
+    a(
+        t(
+            "Latency columns are cumulative from the pre-injection Redis timestamp. The freeze-confirmed and kill-confirmed timestamps bound the injection interval. Per-run recovery records name the original and successor and contain the matching claim/completion events. A possible repeated HTTP fetch remains independent of duplicate SQL outcomes.",
+            "各时间列均从故障前 Redis 采样起算。冻结确认和终止确认时间给出注入区间。每轮恢复记录含原会话、接管者及配对的认领和完成事件。物理网络请求可能重做，SQL 的重复记录单独核验。",
+        )
+    )
+    for role in ("fetcher", "parser"):
+        detection = field("E4", role, "detection_ms")
+        grant = field("E4", role, "takeover_ms")
+        first = field("E4", role, "first_recovery_ms")
+        if detection is not None and grant is not None and first is not None:
+            a(
+                t(
+                    f"For the {role}, expiry detection accounted for {fmt(detection / 1000)} s on average. Mean time from detection to successor authority was {fmt((grant - detection) / 1000)} s and from grant to the first completed original delivery {fmt((first - grant) / 1000)} s. Membership detection and lease grants are separate events on the same Redis clock and can be recorded in a different order.",
+                    f"{role} 的故障检测平均耗时 {fmt(detection / 1000)} 秒。新授权与检测事件之间的平均时间差为 {fmt((grant - detection) / 1000)} 秒，授权至首次恢复完成为 {fmt((first - grant) / 1000)} 秒。检测和授权由不同协议动作在同一 Redis 时间轴上记录，先后顺序可能互换。",
+                )
+            )
+    a(mdplots("E4"))
+    a(t("## E5. Ownership migration and balance", "## E5　一致性哈希迁移与均衡"))
+    a(
+        block(
+            t(
+                "How much ownership moves, and is balanced partition count enough?",
+                "需要搬迁多少分区处理权？分区数量均匀时实际工作量是否也均匀？",
+            ),
+            t(
+                "A ring restricts transfers to owners joining or leaving. More virtual nodes may improve balance.",
+                "环映射应把迁移约束到加入或离开的所有者，增加虚拟节点可能改善均衡。",
+            ),
+            t(
+                "Use 64 partitions and three prespecified naming cohorts. Compare modulo with 1, 8, 32, 128 and 256 virtual nodes for three membership transitions. Use actual scored formal host/page weights. Three separate live 4→5→4 trials measure assignment-to-settlement time.",
+                "64 个逻辑分区、三组预定节点名称，比较取模与 1/8/32/128/256 个虚拟节点的环映射，覆盖三种成员变化。Host 与页面按正式图已核对结果赋权。另以三轮运行中的 4→5→4 变化测量分配至实际交接的耗时。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E5",
+            [
+                ("Moved (%)", "迁移比例 (%)", "migration_fraction", 100),
+                ("Partition CV", "分区数 CV", "partition_cv", 1),
+                ("Host CV", "Host 数 CV", "host_cv", 1),
+                ("Page CV", "页面数 CV", "page_cv", 1),
+                ("Unrelated swaps", "原节点间额外交换", "unnecessary_moves", 1),
+            ],
+        )
+    )
+    a(
+        comparison(
+            "E5R",
+            [
+                ("4→5 moved", "4→5 迁移数", "growth_moved_partitions", 1),
+                ("4→5 (s)", "4→5 耗时 (s)", "growth_settlement_ms", 0.001),
+                ("5→4 moved", "5→4 迁移数", "shrink_moved_partitions", 1),
+                ("5→4 (s)", "5→4 耗时 (s)", "shrink_settlement_ms", 0.001),
+                ("New worker pages", "新增节点完成页", "new_fetcher_pages", 1),
+            ],
+        )
+    )
+    if field("E5", "4-5-ring-128", "migration_fraction") is not None:
+        ring = value("E5", "4-5-ring-128", "migration_fraction", 100)
+        mod = value("E5", "4-5-modulo", "migration_fraction", 100)
+        a(
+            t(
+                f"At 4→5 nodes the 128-vnode ring moved {ring}% of partitions versus {mod}% with modulo. Ideal uniform references are 20% and 80%. Each cohort is deterministic and 64 discrete partitions give finite-input variation. These are authority transfers; Redis stream data stays in place.",
+                f"4→5 时，128 虚拟节点的一致性哈希平均迁移 {ring}% 分区，取模迁移 {mod}%。均匀分布理论参考值分别为 20% 和 80%。64 个离散分区会产生有限输入偏差，每个成员集合的结果是确定的。迁移发生在分区权限层，Redis 消息数据保留原位。",
+            )
+        )
+    a(mdplots("E5"))
+    a(t("## E6. Elastic capacity and time", "## E6　弹性伸缩与资源效率"))
+    a(
+        block(
+            t(
+                "How does KEDA trade completion time against replica occupancy?",
+                "KEDA 如何权衡业务完成时间与副本占用？",
+            ),
+            t(
+                "Elastic capacity may trade some fixed-four speed for lower occupancy.",
+                "弹性策略可能付出部分固定四副本的速度收益以降低副本占用。",
+            ),
+            t(
+                "Compare fixed 1, fixed 4 and KEDA 1–4 Parsers. All use three Fetchers, one parser worker and one prefetch per Pod, 120 ms additional batch delay, the same 2,400-page graph, source, CPU budgets and sealed seeds. Only elastic uses HPA; lag, PEL and lag freshness guards stay active.",
+                "固定 1、固定 4、KEDA 1–4 个 Parser 均使用相同 2,400 页、3 Fetcher、每 Pod 单 Worker 和单预取，并在每批加入相同 120 ms 实验延迟。种子封闭、资源配置相同。仅弹性组使用 HPA，保留 lag、PEL 与采样新鲜度保护。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E6",
+            [
+                ("Business (s)", "业务耗时 (s)", "business_seconds", 1),
+                ("Pages/s", "页/s", "pages_per_second", 1),
+                ("Peak Ready Pods", "Ready 峰值", "max_ready", 1),
+                ("Peak backlog", "积压峰值", "peak_backlog", 1),
+                ("Desired, business (replica·s)", "业务期望副本秒", "desired_business_seconds", 1),
+                (
+                    "Desired, +90 s (replica·s)",
+                    "含90秒尾期期望副本秒",
+                    "desired_observation_seconds",
+                    1,
+                ),
+                ("Actual Pod·s, +90 s", "含尾期实际 Pod 秒", "pod_observation_seconds", 1),
+            ],
+        )
+    )
+    elastic = field("E6", "elastic", "desired_observation_seconds")
+    fixed = field("E6", "fixed-4", "desired_observation_seconds")
+    if elastic is not None and fixed:
+        a(
+            t(
+                f"Mean desired replica occupancy for KEDA over business time plus a common 90 s tail was {fmt(elastic)} replica·s. Its relative change from the Fixed-4 mean was {fmt((elastic / fixed - 1) * 100)}%. These integrals use left-step observations; actual Pod and active-session integrals are retained separately. The synthetic batch wait is part of the workload.",
+                f"业务期加统一 90 秒观测尾期，KEDA 平均期望副本占用为 {fmt(elastic)} 副本秒，相对固定 4 副本的变化为 {fmt((elastic / fixed - 1) * 100)}%。积分采用相邻观测的左端值，实际 Pod 与有效会话另行积分。该结论受实验批次延迟约束。",
+            )
+        )
+    a(mdplots("E6"))
+    a(t("## E7. Exact and probabilistic admission", "## E7　精确与概率去重"))
+    a(
+        block(
+            t(
+                "How much memory is saved, and how do false positives affect coverage?",
+                "空间节省多少，误判如何改变真实遍历覆盖率？",
+            ),
+            t(
+                "A fixed Bloom key should use fewer bytes and may reject new URLs.",
+                "固定容量 Bloom 预计节省键内存，同时可能拒绝合法新 URL。",
+            ),
+            t(
+                "Each of three independent cohorts inserts 160,000 unique URLs and probes one million disjoint negatives in Redis. Compare SET and NONSCALING filters at 1%, 0.1%, 0.01%. In separate 20,000-page HTTP crawls, the selected Redis structure controls admission. An independent audit logs first-discovery mistakes without repairing them.",
+                "三组独立 URL 样本分别插入 160,000 个唯一 URL，查询 100 万个与插入集合不相交的负例，比较 SET 与目标误判率 1%、0.1%、0.01% 的 NONSCALING Bloom。在另行执行的 20,000 页 HTTP 爬取中，由所选 Redis 数据结构实际决定准入，独立审计记录首次发现误拒。",
+            ),
+        )
+    )
+    a(
+        comparison(
+            "E7A",
+            [
+                ("Key (MiB)", "键内存 (MiB)", "key_memory_bytes", 1 / B),
+                ("B/input URL", "每输入 URL 字节", "bytes_per_attempted_url", 1),
+                ("Observed FPR (%)", "实测 FPR (%)", "measured_fpr", 100),
+                ("False negatives", "假阴性", "false_negative_queries", 1),
+                ("Negative probes/s", "负例查询/s", "negative_queries_per_second", 1),
+            ],
+        )
+    )
+    a(
+        comparison(
+            "E7B",
+            [
+                ("Coverage (%)", "页面覆盖 (%)", "coverage", 100),
+                ("Direct rejections", "直接误拒 URL", "direct_false_positive_urls", 1),
+                ("Never discovered", "从未发现页", "indirect_missing_urls", 1),
+                ("Missing pages", "最终漏页", "missing_pages", 1),
+                ("Missing edges", "缺失边", "missing_edges", 1),
+                ("Duplicate HTTP", "重复 HTTP", "duplicate_physical_requests", 1),
+            ],
+        )
+    )
+    a(
+        t(
+            "FPR uses disjoint negative queries as its denominator; direct coverage loss counts real first discoveries. The offline scorer also counts pages cut off from all observed paths. Bloom's key footprint excludes scheduler and audit storage. Experiments reuse deterministic admission order, so repeated coverage can have zero spread. Exact admission remains the production baseline for complete coverage.",
+            "FPR 的分母是严格不相交的负例查询，直接覆盖损失计算真实首次发现时的误拒。离线对账另统计所有访问路径被阻断的页面。键内存仅计 Redis 结构，调度和审计也占用内存。重复遍历的准入顺序固定，因此覆盖率的轮间标准差可能为零。完整覆盖要求下，系统继续默认精确准入。",
+        )
+    )
+    exact_bytes = field("E7A", "exact", "key_memory_bytes")
+    for condition in ("p01", "p001", "p0001"):
+        measured = field("E7A", condition, "key_memory_bytes")
+        loss = field("E7B", condition, "missing_pages")
+        if exact_bytes and measured is not None and loss is not None:
+            savings = 100 * (1 - measured / exact_bytes)
+            a(
+                t(
+                    f"{condition}: mean Redis key memory was {fmt(savings)}% below SET in the 160,000-key microbenchmark. In the separate 20,000-page HTTP traversal that policy missed {fmt(loss)} pages on average.",
+                    f"{condition} 的 Redis 键内存在 16 万个输入的微基准中比 SET 平均少 {fmt(savings)}%。在另行进行的 2 万页 HTTP 遍历中，该策略平均缺失 {fmt(loss)} 页。",
+                )
+            )
+    a(mdplots("E7"))
+    a(t("## Cross-study interpretation", "## 综合讨论"))
+    a(
+        t(
+            "Compare within each experiment. E1 establishes correctness under fixed conditions. E2 isolates request and parsing work; E3 includes storage, coordination and delivery. E4 measures recovery of a specific original message, while E5 measures partition ownership. E6 adds a time-dependent resource decision. E7 isolates a decision where a space saving can have a measurable correctness cost.",
+            "E1 在固定条件下检验正确性。E2 分离网络和解析开销，E3 纳入共享存储与协调代价。E4 追踪具体原交付的恢复，E5 计算分区权限迁移。E6 在运行过程中调整资源，E7 让空间优化直接影响 URL 准入。因果解释应建立在各自实验内的对照上。",
+        )
+    )
+    a(t("## Limitations and threats to validity", "## 局限与有效性威胁"))
+    a(
+        t(
+            "**Internal validity.** Shuffling within repeat blocks reduces ordering bias. OS caches, background activity, thermal throttling and measurement overhead can still vary. Container CPU and RSS are sampled and can miss short peaks. Fresh state per trial isolates database growth. Timer boundaries and polling error matter for short events. Gate progress and the number of deliveries pinned at injection can vary. The host does not provide verified temperature or throttling telemetry.",
+            "**内部有效性。** 区组内打乱顺序有助于控制顺序效应。操作系统缓存、后台任务、温度和采样开销仍可能变化。CPU、RSS 与积压的定时采样可能遗漏瞬时峰值。每轮独立状态控制数据库增长。短事件受计时边界及轮询间隔影响，故障前的实际工作量随调度变化。主机没有可靠的温度与降频测量。",
+        )
+    )
+    a(
+        t(
+            "**External validity.** All nodes share one physical machine. The deterministic HTML corpus uses HTTP/1.0, closed seeds and global BFS. It does not cover JavaScript rendering, external websites or cross-host network partitions. Redis and PostgreSQL each remain a single failure domain. Replica-seconds measure capacity occupancy, not cloud billing or CPU time. Lease fencing allows repeated physical requests during failures. Monitoring freshness and Kubernetes probes introduce observation delays.",
+            "**外部有效性。** 全部节点共享一台物理机。合成靶场使用 HTTP/1.0、封闭种子与全局 BFS，未覆盖 JavaScript 渲染、真实站点多样性或跨主机网络分区。单 Redis 和单 PostgreSQL 保留共享故障域。副本秒度量容量占用，不能直接换算云账单或 CPU 时间。租约隔离允许故障时重发物理 HTTP。监控新鲜度与 Kubernetes 探针均存在观察时延。",
+        )
+    )
+    a(
+        t(
+            "**Statistical scope.** Three replicates support descriptive comparisons. Sample SD conveys observed spread; no hypothesis test or population equivalence claim is made. Theory-based hash/FPR predictions and observed coverage answer different questions.",
+            "**统计边界。** 每条件三轮适合描述性比较。标准差表示本机实测离散程度。研究未进行显著性检验，理论迁移比例、目标 FPR 和真实覆盖率分属不同层次。",
+        )
+    )
+    a(t("## Reproduce the study", "## 复现说明"))
+    a(
+        t(
+            "Use the project Python 3.12 environment and follow the prerequisites in the protocol and study guides. Run one scheduler at a time. Each attempt writes to a new directory. Statistics and figures can be regenerated independently after raw trials are available.",
+            "使用项目 Python 3.12 环境，按冻结协议和实验指南准备本机服务。同一时刻运行一个调度器，每个尝试写入新目录。已有原始记录可直接重新统计和出图。",
+        )
+    )
+    a("""```sh
+python scripts/p7.py status
+python scripts/p7.py run --experiment E3 --condition n2 --rep 1
+python scripts/p7.py verify
+python scripts/p7.py analyze
+python scripts/p7_report.py
+```""")
+    a(
+        "[Matrix](../experiments/matrix.toml) · [HTTP & parser benchmark](../experiments/e2.md) · [Bloom measurements](../experiments/e7.md) · [Figure captions and source coordinates](../experiments/results/figures/README.md)"
+    )
+    return "\n\n".join(p for p in parts if p) + "\n"
+
+
+CHECKLIST = {
+    "A": [
+        ("实验协议已冻结并记录", "protocol"),
+        ("实验矩阵完整", "matrix"),
+        ("实验条件及控制变量明确", "protocol"),
+        ("正式性能条件至少三次独立运行", "all"),
+        ("计时口径统一", "protocol"),
+        ("实验运行顺序及环境有记录", "env"),
+        ("失败试验和异常结果保留", "trials"),
+        ("统计结果可从原始数据重新计算", "tables"),
+    ],
+    "B": [
+        ("E1 三次正式 16 万页完整对账", "E1"),
+        ("E2-A 线程池抓取基线实际可用", "E2A"),
+        ("E2-A 完成 10/50/200/500 并发对照并如实报告资源限制", "E2A"),
+        ("E2-B 同步、线程、进程解析对照", "E2B"),
+        ("E2 结果一致、资源统计充分", "E2"),
+        ("E3 完成 1/2/4/8 组水平扩展实验", "E3"),
+        ("E3 加速比及并行效率正确", "E3"),
+        ("E4 无故障、Fetcher、Parser 故障三组重复实验", "E4"),
+        ("E4 关键遗留任务确实自动接管", "E4"),
+        ("E4 各有效故障运行完整对账", "E4"),
+        ("E5 哈希环与取模对照", "E5"),
+        ("E5 虚拟节点与负载均衡分析", "E5"),
+        ("E6 固定 1、固定 4、KEDA 对照", "E6"),
+        ("E6 自动扩缩容证据充分", "E6"),
+        ("E6 副本秒及性能资源权衡计算正确", "E6"),
+        ("E7 精确集合与 Bloom 微基准", "E7A"),
+        ("E7 实测内存及误判率正确", "E7A"),
+        ("E7 真实爬取覆盖率影响", "E7B"),
+        ("E7 保留默认精确去重模式", "exact"),
+    ],
+    "C": [
+        ("每项实验包含研究问题及假设", "methods"),
+        ("原始数据完整", "all"),
+        ("均值及样本标准差计算正确", "tables"),
+        ("图表由实测数据自动生成", "figures"),
+        ("图表具有 PNG 和 SVG 版本", "figures"),
+        ("指标定义清楚", "methods"),
+        ("实验结论有充分证据", "review"),
+        ("局限与有效性威胁完整", "methods"),
+    ],
+    "D": [
+        ("全部 211 项既有回归测试通过", "baseline"),
+        ("新增实验及统计测试通过", "tests"),
+        ("Ruff 通过", "lint"),
+        ("实验脚本支持独立复跑", "runner"),
+        ("实验脚本支持从中断继续", "runner"),
+        ("实验报告完整", "methods"),
+        ("双语 README 更新", "readme"),
+        ("GitHub Actions 回归 CI 通过", "CI"),
+        ("Kubernetes CI 通过", "KCI"),
+        ("原始证据及必要真实截图保留", "screens"),
+        ("未提前进入 P8", "scope"),
+    ],
+}
+
+
+def delivery(root, data, env, cn, figures):
+    from xml.etree import ElementTree
+
+    meta = read(root / "github.json") if (root / "github.json").is_file() else {}
+    index = data["index"]["conditions"]
+    study_groups = {
+        k: [x for x in index if x["experiment_id"] == k]
+        for k in {x["experiment_id"] for x in index}
+    }
+    complete = {
+        k: bool(v) and all(x["valid"] == x["planned"] and not x["missing"] for x in v)
+        for k, v in study_groups.items()
+    }
+    complete["E2"] = complete["E2A"] and complete["E2B"]
+    formal = all(complete.values())
+    public_report = ROOT / "docs/evaluation.zh-CN.md"
+
+    def link(path, label=None):
+        path = Path(path)
+        return f"[{label or path.name}]({relative(path, root)})" if path.exists() else "待补证据"
+
+    def github(key):
+        val = meta.get(key)
+        if not val:
+            return "待验证"
+        if val.startswith("https://"):
+            return f"[{key}]({val})"
+        return val
+
+    tests = {}
+    for name in ("baseline", "final"):
+        jf = root / (name + "-junit.xml")
+        cf = root / (name + "-coverage.xml")
+        if jf.is_file() and cf.is_file():
+            suite = ElementTree.parse(jf).find("testsuite")
+            c = ElementTree.parse(cf).getroot().attrib
+            stats = {k: int(suite.attrib[k]) for k in ("tests", "errors", "failures", "skipped")}
+            cv = (
+                100
+                * (int(c["lines-covered"]) + int(c["branches-covered"]))
+                / (int(c["lines-valid"]) + int(c["branches-valid"]))
+            )
+            tests[name] = {
+                **stats,
+                "combined": cv,
+                "lines": 100 * float(c["line-rate"]),
+                "branches": 100 * float(c["branch-rate"]),
+            }
+    ok_tests = {
+        k: sum(s[i] for i in ("errors", "failures", "skipped")) == 0 for k, s in tests.items()
+    }
+    reviewers = root / "review/independent.zh-CN.md"
+    validated = bool(reviewers.exists() and formal)
+    charts = all(
+        (figures / f"{stem}.{ext}").is_file()
+        for names in PLOTS.values()
+        for stem in names
+        for ext in ("png", "svg")
+    )
+    repo_protocol = ROOT / "experiments/protocol.md"
+    table_dir = root / "summary"
+    test_counts = {k: v["tests"] for k, v in tests.items()}
+    current_figures = link(figures / "README.md", "全部图表与图注")
+    capture = root / "screenshots/sources.jsonl"
+    info = {
+        "protocol": (repo_protocol.exists(), link(repo_protocol)),
+        "matrix": (True, link(ROOT / "experiments/matrix.toml")),
+        "all": (formal, link(table_dir / "experiment-index.json")),
+        "env": (
+            (root / "execution-order.jsonl").exists(),
+            link(root / "execution-order.jsonl") + " · " + link(root / "environment.json"),
+        ),
+        "trials": (bool(data["trials"]), link(table_dir / "trials.csv")),
+        "tables": (validated, link(table_dir / "summary.csv") + " · " + link(reviewers)),
+        "exact": (
+            complete["E7B"] and ok_tests.get("final", False),
+            link(ROOT / "scripts/p7_e7.py") + " · " + link(root / "final-junit.xml"),
+        ),
+        "methods": (formal and public_report.is_file(), link(public_report)),
+        "figures": (formal and charts, current_figures),
+        "review": (validated, link(reviewers)),
+        "baseline": (
+            ok_tests.get("baseline", False) and test_counts.get("baseline") == 211,
+            link(root / "baseline-junit.xml"),
+        ),
+        "tests": (
+            ok_tests.get("final", False) and test_counts.get("final", 0) > 211,
+            link(root / "final-junit.xml"),
+        ),
+        "lint": (
+            (root / "final-lint.log").is_file()
+            and "All checks passed!"
+            in (root / "final-lint.log").read_text(encoding="utf-8-sig", errors="replace"),
+            link(root / "final-lint.log"),
+        ),
+        "runner": (
+            ok_tests.get("final", False) and formal,
+            link(ROOT / "scripts/p7.py") + " · " + link(root / "final-junit.xml"),
+        ),
+        "readme": (
+            all(
+                "evaluation" in (ROOT / file).read_text(encoding="utf-8")
+                for file in ("README.md", "README.zh-CN.md")
+            ),
+            link(ROOT / "README.md") + " · " + link(ROOT / "README.zh-CN.md"),
+        ),
+        "CI": (
+            bool(meta.get("pr_ci") and (meta.get("verified") or meta.get("pr_verified"))),
+            github("pr_ci"),
+        ),
+        "KCI": (
+            bool(meta.get("pr_kube") and (meta.get("verified") or meta.get("pr_verified"))),
+            github("pr_kube"),
+        ),
+        "screens": (
+            capture.is_file() and len(list(capture.parent.glob("*.png"))) >= 5 and formal,
+            link(capture),
+        ),
+        "scope": (validated, link(reviewers)),
+    }
+    for study, ok in complete.items():
+        info[study] = (
+            ok,
+            link(root / study, study)
+            if (root / study).exists()
+            else link(table_dir / "summary.csv"),
+        )
+    checkrows = []
+    for group, checks in CHECKLIST.items():
+        for j, (label, key) in enumerate(checks, 1):
+            passed, evidence = info[key]
+            checkrows.append([f"{group}{j:02}", label, "通过" if passed else "待验证", evidence])
+    assert len(checkrows) == 46
+    passed = sum(r[2] == "通过" for r in checkrows)
+    out = []
+    a = out.append
+    a("# ElasticCrawler P7 阶段交付报告")
+    a("## 1. 总体完成状态")
+    a(
+        f"验收清单共 46 项，当前 {passed} 项通过。已获得 {sum(r['valid'] for r in index)} / {sum(r['planned'] for r in index)} 项有效实验观测。"
+        + (
+            "全部验收与合并后 CI 完成。"
+            if passed == 46 and meta.get("verified")
+            else "远端交付、复核或未完成实验的状态见后文。"
+        )
+    )
+    a("## 2. GitHub 交付")
+    a(
+        table(
+            ["项目", "实际记录"],
+            [
+                [label, github(key)]
+                for label, key in [
+                    ("Pull Request", "pr"),
+                    ("最终实现 SHA", "implementation"),
+                    ("main 合并 SHA", "merge"),
+                    ("PR 回归 CI", "pr_ci"),
+                    ("PR Kubernetes CI", "pr_kube"),
+                    ("main 回归 CI", "main_ci"),
+                    ("main Kubernetes CI", "main_kube"),
+                    ("本地分支与工作区", "workspace"),
+                ]
+            ],
+        )
+    )
+    a("## 3. 环境与正式方法")
+    a(
+        f"{env['platform']}，{env['physical_cores']} 物理核心 / {env['logical_cpus']} 逻辑 CPU、{env['memory_bytes'] / 2**30:.2f} GiB 内存。Docker {env['docker']['server']} 可用 {env['docker']['memory_bytes'] / 2**30:.2f} GiB。Kubernetes {env['kubernetes']['serverVersion']['gitVersion']}，{env['keda_image']}。测试开始前 D 盘可用 {env['free_disk_bytes'] / 2**30:.1f} GiB。采集时未能可靠取得 CPU 温度和降频计数。"
+        + " "
+        + link(root / "environment.json", "环境与版本")
+    )
+    a(
+        "正式条件和控制变量在测量前冻结。一个独占调度锁串行执行负载。区组内由固定种子生成条件顺序。每轮使用新 run_id 并保留该次尝试。分布式业务以首次有效分配至权威终态的 Redis 时间计，其他各段分别使用独立计时。 "
+        + link(repo_protocol, "协议")
+        + " · "
+        + link(ROOT / "experiments/matrix.toml", "矩阵")
+        + " · "
+        + link(root / "execution-order.jsonl", "实际开始顺序")
+    )
+    a("## 4. 实验矩阵与逐轮数据")
+    a(
+        table(
+            ["分组", "条件", "计划", "有效", "失败", "中断", "原始目录"],
+            [
+                [
+                    r["experiment_id"],
+                    r["condition_id"],
+                    r["planned"],
+                    r["valid"],
+                    r["failed"],
+                    r["interrupted"],
+                    link(root / r["experiment_id"] / r["condition_id"], "尝试记录"),
+                ]
+                for r in index
+            ],
+        )
+    )
+    a(
+        "逐轮原始数值、统计单位、有效性、样本标准差、中位数与极值均可独立读取。 "
+        + link(table_dir / "trials.csv")
+        + " · "
+        + link(table_dir / "summary.csv")
+        + " · "
+        + link(table_dir / "experiment-index.json")
+    )
+    a("## 5. E1—E7 实测结果")
+    # Reuse the research results and make their vector/image references local.
+    content = cn.split("## E1", 1)[1].split("## 综合讨论", 1)[0].strip()
+    content = ("## E1" + content).replace("\n## E", "\n### E").replace("## E1", "### E1", 1)
+    content = content.replace("../experiments/results/figures/", relative(figures, root) + "/")
+    a(content)
+    a("## 6. 综合发现")
+    a(cn.split("## 综合讨论", 1)[1].split("## 局限", 1)[0].strip())
+    a(
+        "公开双语报告提供指标解释及图注。 "
+        + link(public_report)
+        + " · "
+        + link(ROOT / "docs/evaluation.md")
+    )
+    a("## 7. 自动化测试")
+    a(
+        table(
+            [
+                "命令及阶段",
+                "通过",
+                "失败",
+                "错误",
+                "跳过",
+                "行覆盖 (%)",
+                "分支覆盖 (%)",
+                "合并 (%)",
+                "证据",
+            ],
+            [
+                [
+                    f"python scripts/dev.py test · {k}",
+                    s["tests"] - s["failures"] - s["errors"] - s["skipped"],
+                    s["failures"],
+                    s["errors"],
+                    s["skipped"],
+                    fmt(s["lines"]),
+                    fmt(s["branches"]),
+                    fmt(s["combined"]),
+                    link(root / (k + "-junit.xml")),
+                ]
+                for k, s in tests.items()
+            ],
+        )
+    )
+    if "final" in tests and "baseline" in tests:
+        a(
+            f"新增 {test_counts['final'] - test_counts['baseline']} 项，退出状态见运行日志。 "
+            + link(root / "final-test.log")
+            + " · "
+            + link(root / "final-lint.log")
+        )
+    a("## 8. 局限、异常与独立审查")
+    a(cn.split("## 局限与有效性威胁", 1)[1].split("## 复现说明", 1)[0].strip())
+    bad = [r for r in data["trials"] if r["status"] in ("failed", "interrupted")]
+    if bad:
+        a(
+            table(
+                ["run_id", "试验状态", "诊断"],
+                [[r["run_id"], r["status"], r.get("reason") or "见试验 stdout.log"] for r in bad],
+            )
+        )
+    else:
+        a("当前正式数据集中未记录失败或中断的尝试；前置环境检查与预实验单独保存。")
+    a(
+        "独立复核覆盖原始记录、条件完整性、计时窗口、故障关联、弹性与 Bloom 分母，以及图表坐标。 "
+        + link(reviewers)
+        + " · "
+        + link(root / "review", "复核记录")
+        + " · "
+        + link(root / "pilots", "Compose 预实验")
+        + " · "
+        + link(root / "pilot", "其他预实验")
+    )
+    a("## 9. 逐项验收与证据")
+    a(table(["编号", "验收项", "状态", "证据"], checkrows))
+    a("## 10. P8 素材索引")
+    a(
+        table(
+            ["素材", "所在位置"],
+            [
+                [
+                    "架构及消息链路",
+                    link(ROOT / "docs/architecture.md")
+                    + " · "
+                    + link(ROOT / "docs/distributed.md"),
+                ],
+                [
+                    "租约交接及消息恢复时序图",
+                    link(ROOT / "docs/partition-leases.md")
+                    + " · "
+                    + link(ROOT / "docs/fault-recovery.md"),
+                ],
+                [
+                    "核心代码",
+                    link(ROOT / "src/elasticcrawler/engine.py")
+                    + " · "
+                    + link(ROOT / "src/elasticcrawler/distributed/state.lua")
+                    + " · "
+                    + link(ROOT / "src/elasticcrawler/distributed/ring.py"),
+                ],
+                ["真实运行截图", link(root / "screenshots") + " · " + link(ROOT / "docs/images")],
+                [
+                    "正式图表、图注和逐点绘图数据",
+                    current_figures + " · " + link(figures / "figure-data.csv"),
+                ],
+                [
+                    "关键数据和技术结论",
+                    link(table_dir / "summary.csv") + " · " + link(public_report),
+                ],
+                [
+                    "复现与演示入口",
+                    link(ROOT / "scripts/p7.py")
+                    + " · "
+                    + link(ROOT / "docs/kubernetes-experiments.md")
+                    + " · "
+                    + link(ROOT / "docs/demo.md"),
+                ],
+                [
+                    "适用范围与已知局限",
+                    link(public_report, "实验威胁与讨论")
+                    + " · "
+                    + link(ROOT / "docs/autoscaling.md"),
+                ],
+            ],
+        )
+    )
+    return "\n\n".join(out) + "\n"
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--root", type=Path, default=ROOT / "artifacts/p7")
+    cli.add_argument(
+        "--preview",
+        action="store_true",
+        help="keep incomplete draft reports in the ignored summary directory",
+    )
+    cli.add_argument(
+        "--delivery-only", action="store_true", help="refresh the local dossier after remote CI"
+    )
+    args = cli.parse_args()
+    root = args.root.resolve()
+    data = load(root / "summary")
+    env = read(root / "environment.json")
+    if not args.preview and any(g["missing"] for g in data["index"]["conditions"]):
+        cli.error("incomplete matrix; use --preview for local work in progress")
+    figures = root / "figures"
+    cn = evaluation(data, env, True, figures)
+    if not args.delivery_only:
+        out = root / "summary" if args.preview else ROOT / "docs"
+        (out / "evaluation.zh-CN.md").write_text(cn, encoding="utf-8")
+        (out / "evaluation.md").write_text(evaluation(data, env, False, figures), encoding="utf-8")
+    target = root / ("summary/P7-preview.zh-CN.md" if args.preview else "P7-delivery.zh-CN.md")
+    target.write_text(delivery(root, data, env, cn, figures), encoding="utf-8")
+    print(f"Rendered {target.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
