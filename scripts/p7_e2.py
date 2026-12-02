@@ -223,18 +223,39 @@ class ThreadFetcher:
                     self.active += 1
                     self.peak = max(self.peak, self.active)
                     active = True
+                deadline = time.perf_counter() + self.o.timeout
+                wire_socket = conn.sock
                 conn.request(
                     "GET",
                     target.path + ("?" + target.query if target.query else ""),
                     headers={"Host": host, "User-Agent": AGENT, "Accept-Encoding": "identity"},
                 )
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return b"", "timeout"
+                wire_socket.settimeout(remaining)
                 response = conn.getresponse()
                 if response.status != 200:
                     return b"", f"http_{response.status // 100}xx"
                 if response.headers.get_content_type() != "text/html":
                     return b"", "non_html"
-                body = response.read(self.o.max_bytes + 1)
-                return (b"", "too_large") if len(body) > self.o.max_bytes else (body, None)
+                if response.length is not None and response.length > self.o.max_bytes:
+                    return b"", "too_large"
+                body = bytearray()
+                while not response.isclosed():
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        return b"", "timeout"
+                    wire_socket.settimeout(remaining)
+                    chunk = response.read1(min(65536, self.o.max_bytes + 1 - len(body)))
+                    body.extend(chunk)
+                    if len(body) > self.o.max_bytes:
+                        return b"", "too_large"
+                    if not chunk:
+                        break
+                if time.perf_counter() > deadline:
+                    return b"", "timeout"
+                return bytes(body), None
             except TimeoutError:
                 return b"", "timeout"
             except (OSError, HTTPException):
