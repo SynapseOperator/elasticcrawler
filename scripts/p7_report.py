@@ -696,6 +696,39 @@ def evaluation(data, env, zh, figs):
             ],
         )
     )
+    bloom_space = []
+    for c in ("p01", "p001", "p0001"):
+        m = field("E7A", c, "theoretical_bits")
+        if m is None:
+            continue
+        bloom_space.append(
+            [
+                value("E7A", c, "target_fpr", 100),
+                fmt(m / 8),
+                value("E7A", c, "theoretical_hash_functions"),
+                value("E7A", c, "bloom_allocated_bytes"),
+                value("E7A", c, "key_memory_bytes"),
+            ]
+        )
+    if bloom_space:
+        a(
+            table(
+                [
+                    t("Target FPR (%)", "目标 FPR (%)"),
+                    t("Ideal bit-array (B)", "理论位数组 (B)"),
+                    t("Ideal hash count", "理论哈希次数"),
+                    "BF.INFO SIZE (B)",
+                    "MEMORY USAGE (B)",
+                ],
+                bloom_space,
+            )
+        )
+        a(
+            t(
+                "The continuous optimum sets the number of bits to −n ln(p)/(ln 2)² and the hash count to (m/n) ln 2. Redis reports filter allocation and whole-key memory separately. Query timing includes the batched local Redis client. Negative probes were performed after all attempted insertions. False positives seen while filling a filter have a different denominator.",
+                "连续最优位数为 −n ln(p)/(ln 2)²，最优哈希次数为 (m/n) ln 2。表中分别列出 Redis 报告的过滤器分配和整个键内存。查询吞吐包含本机客户端批处理。负例查询在全部尝试插入后执行，与逐步填充过滤器时的首次发现误拒使用不同分母。",
+            )
+        )
     a(
         t(
             "FPR uses disjoint negative queries as its denominator. Direct coverage loss counts real first discoveries. The offline scorer also counts pages cut off from all observed paths. Bloom's key footprint excludes scheduler and audit storage. Experiments reuse deterministic admission order, so repeated coverage can have zero spread. Exact admission remains the production baseline for complete coverage.",
