@@ -1,0 +1,22 @@
+version = 1
+order_seed = 20261203
+replicates = 3
+profile = "configs/p7-scale.toml"
+fetchers = 4
+parsers = 4
+trigger_fraction = 0.20
+heartbeat_ms = 2000
+renew_ms = 3000
+drain_ms = 10000
+
+[short]
+member_ttl_ms = 6000
+lease_ttl_ms = 9000
+
+[default]
+member_ttl_ms = 10000
+lease_ttl_ms = 15000
+
+[long]
+member_ttl_ms = 15000
+lease_ttl_ms = 22500
