@@ -78,6 +78,77 @@ def verified(directory):
     )
 
 
+def reconcile_interrupted():
+    """Run under the schedule lock. A child can outlive a killed scheduler."""
+    pending = []
+    for path in OUT.glob("E*/*/r*/*/trial.json"):
+        record = read(path)
+        if record["status"] == "running":
+            pending.append((path, record))
+    if not pending:
+        return
+    # Older attempts have no stored PID. Each runner receives its unique output
+    # directory as an argument; compare full arguments, including on Windows.
+    processes = list(psutil.process_iter(["pid", "cmdline", "create_time"]))
+    for path, record in pending:
+        output_arg = os.path.normcase(str(path.parent.resolve()))
+        for process in processes:
+            info = process.info
+            if (
+                info["pid"] == record.get("child_pid")
+                and info["create_time"] == record.get("child_create_time")
+            ) or any(os.path.normcase(arg) == output_arg for arg in info["cmdline"] or ()):
+                raise RuntimeError(f"Existing trial {record['run_id']} still has a live runner")
+        result_path = path.parent / "metrics.json"
+        if result_path.is_file() and verified(path.parent):
+            result = read(result_path)
+            if result.get("run_id", record["run_id"]) != record["run_id"]:
+                raise ValueError(f"Recovered result belongs to another run: {path}")
+            record.update(
+                status="valid",
+                end_utc=datetime.fromtimestamp(result_path.stat().st_mtime, UTC).isoformat(),
+                recovered_metadata=True,
+            )
+        else:
+            # A dead driver can leave its namespaced workers processing the run.
+            experiment = record["experiment_id"]
+            run = record["run_id"]
+            if experiment in {"E1", "E3", "E4", "E5R"}:
+                active = capture(
+                    "docker",
+                    "ps",
+                    "-q",
+                    "--filter",
+                    f"label=com.docker.compose.project=elasticcrawler-p7-{run}",
+                )
+            elif experiment == "E6":
+                active = capture(
+                    "kubectl",
+                    "--kubeconfig",
+                    "artifacts/p6/kubeconfig",
+                    "-n",
+                    f"ec-p6-{run}",
+                    "get",
+                    "pods",
+                    "-l",
+                    "app.kubernetes.io/name in (fetcher,parser)",
+                    "--field-selector=status.phase=Running",
+                    "-o",
+                    "name",
+                )
+            else:
+                active = ""
+            if active:
+                raise RuntimeError(
+                    f"Unfinished {run} still owns active workloads; inspect it before measuring"
+                )
+            record.update(
+                status="interrupted",
+                reason="scheduler stopped before the trial produced valid evidence",
+            )
+        save(path, record)
+
+
 @contextmanager
 def exclusive():
     # OS releases the lock if the scheduling process dies.
@@ -206,9 +277,6 @@ def execute(spec, exp, cond, rep):
             if old["matrix_sha256"] != fingerprint or not verified(path.parent):
                 raise ValueError(f"Previously valid evidence/configuration changed: {path}")
             return "existing"
-        if old["status"] == "running":
-            old.update(status="interrupted", reason="scheduler exited without finalizing attempt")
-            save(path, old)
     run = f"p7-{exp.lower()}-{cond}-{rep}-{uuid.uuid4().hex[:7]}"
     out = parent / run
     out.mkdir(parents=True)
@@ -252,7 +320,16 @@ def execute(spec, exp, cond, rep):
     print(f"{utc()} start {run}", flush=True)
     try:
         with (out / "stdout.log").open("wb") as f:
-            subprocess.run(cmd, check=True, stdout=f, stderr=subprocess.STDOUT, cwd=ROOT)
+            child = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=ROOT)
+            row["child_pid"] = child.pid
+            try:
+                row["child_create_time"] = psutil.Process(child.pid).create_time()
+            except psutil.NoSuchProcess:
+                pass  # A short deterministic trial may already have exited.
+            save(out / "trial.json", row)
+            code = child.wait()
+            if code:
+                raise subprocess.CalledProcessError(code, cmd)
         if not verified(out):
             raise ValueError("invalid result or missing raw evidence")
         row["status"] = "valid"
@@ -280,8 +357,13 @@ def main():
     if args.action == "environment":
         save(OUT / "environment.json", environment())
     elif args.action == "status":
+        selected = set(targets)
         for exp in args.experiment or EXPERIMENTS:
-            rows = [read(p) for p in (OUT / exp).glob("*/*/*/trial.json")]
+            rows = [
+                r
+                for p in (OUT / exp).glob("*/*/*/trial.json")
+                if ((r := read(p))["experiment_id"], r["condition_id"], r["replicate"]) in selected
+            ]
             print(
                 exp,
                 sum(t[0] == exp for t in targets),
@@ -308,6 +390,7 @@ def main():
         subprocess.run(cmd, check=True)
     else:
         with exclusive():
+            reconcile_interrupted()
             for exp, cond, rep in targets:
                 if exp.startswith("E2") and not (OUT / "E2/input/corpus.jsonl").is_file():
                     subprocess.run(
