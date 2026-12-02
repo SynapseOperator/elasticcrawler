@@ -322,6 +322,8 @@ class Trial:
                 "parser",
             )
             while True:
+                if time.monotonic() >= self.deadline:
+                    raise TimeoutError(f"{self.run_id}: worker readiness deadline exceeded")
                 before = self.probe()
                 members = before["members"]
                 if all(
@@ -353,6 +355,10 @@ class Trial:
             resizes = []
             with (output / "samples.jsonl").open("x", encoding="utf-8", buffering=1) as trace:
                 while True:
+                    if time.monotonic() >= self.deadline:
+                        raise TimeoutError(
+                            f"{self.run_id}: completion deadline exceeded; see samples.jsonl"
+                        )
                     state = self.probe()
                     point = {k: v for k, v in state.items() if k not in ("hit", "held", "members")}
                     point["pages_backlog"] = (
@@ -517,18 +523,20 @@ class Trial:
             stop.set()
             if monitor:
                 monitor.join(timeout=25)
-            if study and hasattr(study, "close"):
-                study.close(self)
-            # Runtime is new per trial. Retain private volumes and SQL exports for audit.
-            self.compose(
-                "--profile",
-                "distributed",
-                "down",
-                "--remove-orphans",
-                "--timeout",
-                "5",
-                timeout=160,
-            )
+            try:
+                if study and hasattr(study, "close"):
+                    study.close(self)
+            finally:
+                # Runtime is new per trial. Retain private volumes and SQL exports for audit.
+                self.compose(
+                    "--profile",
+                    "distributed",
+                    "down",
+                    "--remove-orphans",
+                    "--timeout",
+                    "5",
+                    timeout=160,
+                )
 
 
 def main():

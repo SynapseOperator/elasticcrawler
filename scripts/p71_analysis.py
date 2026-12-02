@@ -1,0 +1,158 @@
+"""Build the compact P7.1 results from closed trials and their independent SQL scores."""
+
+import csv
+import json
+import math
+import statistics
+import tomllib
+from collections import Counter, defaultdict
+
+from p7 import read
+from p7_supplementary import OUT, SPEC, fingerprint, schedule, verified_study
+
+PUBLIC = SPEC / "results"
+ZEROS = (
+    "missing_pages",
+    "extra_pages",
+    "duplicate_successes",
+    "wrong_body_bytes",
+    "wrong_sha256",
+    "missing_edges",
+    "extra_edges",
+    "duplicate_edge_records",
+)
+
+
+def write_csv(path, rows):
+    if not rows:
+        return
+    fields = dict.fromkeys(key for row in rows for key in row)
+    with path.open("w", encoding="utf-8", newline="") as dest:
+        writer = csv.DictWriter(dest, fieldnames=list(fields), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def validate(folder, record):
+    result = read(folder / "metrics.json")
+    data = result["metrics"]
+    score = read(folder / "storage/export/reconciliation.json")
+    state = read(folder / "storage/export/distributed-state.json")
+    if (
+        not verified_study(folder, record)
+        or result["run_id"] != record["run_id"]
+        or score["run_id"] != result["run_id"]
+    ):
+        raise ValueError(f"incomplete evidence or wrong run identity: {folder}")
+    sizes = {"configs/p7-scale.toml": (20000, 400235), "configs/medium.toml": (2400, 48002)}
+    if sizes[record["profile"]] != (score["target_pages"], score["expected_edges"]):
+        raise ValueError(f"unexpected corpus: {folder}")
+    if not score["ok"] or any(score[k] != 0 or data[k] != score[k] for k in ZEROS):
+        raise ValueError(f"independent post-crawl differences: {folder}")
+    for key in (
+        "frontier_lag",
+        "frontier_pending",
+        "pages_lag",
+        "pages_pending",
+        "outstanding",
+        "frontier_bindings",
+        "parser_bindings",
+        "pages_backlog",
+    ):
+        if state["redis"][key] != 0 or data[key] != 0:
+            raise ValueError(f"nonempty terminal {key}: {folder}")
+    if state["postgres"]["outbox_pending"] or state["redis"]["status"] != "completed":
+        raise ValueError(f"inconsistent durable completion: {folder}")
+    timing = read(folder / "timings.json")
+    seconds = (timing["completed_observed_redis_ms"] - timing["active_start_redis_ms"]) / 1000
+    if seconds != data["business_seconds"] or not math.isclose(
+        score["successful_pages"] / seconds, data["pages_per_second"]
+    ):
+        raise ValueError(f"timing mismatch: {folder}")
+    return {k: v for k, v in data.items() if v is None or type(v) in (float, int, bool)}
+
+
+def summarize(rows):
+    by_condition = defaultdict(list)
+    for row in rows:
+        by_condition[row["study"], row["condition"]].append(row)
+    summaries = []
+    for (study, condition), all_rows in by_condition.items():
+        valid = [r for r in all_rows if r["status"] == "valid"]
+        keys = sorted({k for r in valid for k in r if k not in {"replicate", "attempt", "pairs"}})
+        for key in keys:
+            values = [r[key] for r in valid if type(r.get(key)) in (float, int, bool)]
+            if values:
+                summaries.append(
+                    dict(
+                        study=study,
+                        condition=condition,
+                        metric=key,
+                        n=len(values),
+                        valid=len(valid),
+                        attempts=len(all_rows),
+                        mean=statistics.fmean(values),
+                        sample_sd=statistics.stdev(values) if len(values) > 1 else None,
+                        minimum=min(values),
+                        maximum=max(values),
+                    )
+                )
+    return summaries
+
+
+def analyze():
+    from p71_recovery_figures import publish_deliveries
+
+    spec = tomllib.loads((SPEC / "matrix.toml").read_text("utf-8"))
+    cells = list(schedule(spec))
+    rows, ids, valid_cells = [], set(), set()
+    runtimes = defaultdict(set)
+    fault_folders = []
+    for study, condition, rep in cells:
+        journal = [
+            read(p) for p in (OUT / "runs" / study / condition / f"r{rep}").glob("*/trial.json")
+        ]
+        for attempt, r in enumerate(sorted(journal, key=lambda trial: trial["start_utc"]), 1):
+            folder = OUT / "runs" / study / condition / f"r{rep}" / r["run_id"]
+            if r["run_id"] in ids or (study, condition, rep) != (
+                r["study"],
+                r["condition"],
+                r["replicate"],
+            ):
+                raise ValueError(f"duplicate or mismatched trial: {folder}")
+            ids.add(r["run_id"])
+            row = dict(
+                study=study,
+                condition=condition,
+                replicate=rep,
+                attempt=attempt,
+                run_id=r["run_id"],
+                status=r["status"],
+                pairs=r["pairs"],
+                start_utc=r["start_utc"],
+                end_utc=r.get("end_utc"),
+            )
+            if r["status"] == "valid":
+                cell = (study, condition, rep)
+                if cell in valid_cells or r["pilot"] or r["protocol"] != fingerprint():
+                    raise ValueError(f"invalid replicate/protocol: {folder}")
+                valid_cells.add(cell)
+                if (r["profile"], r["pairs"]) != (spec[study]["profile"], spec[study]["pairs"]):
+                    raise ValueError(f"experimental conditions changed: {folder}")
+                images = read(folder / "images.json")
+                runtimes[study].add(json.dumps(images, sort_keys=True))
+                row.update(validate(folder, r))
+                if study in {"S4Pause", "S4Kill", "Partition"}:
+                    fault_folders.append(folder)
+            rows.append(row)
+    if any(len(variants) > 1 for variants in runtimes.values()):
+        raise ValueError("runtime image identity changed within a formal study")
+    if not rows:
+        raise ValueError("no supplementary attempts yet")
+    PUBLIC.mkdir(exist_ok=True)
+    write_csv(PUBLIC / "trials.csv", rows)
+    write_csv(PUBLIC / "summary.csv", summarize(rows))
+    publish_deliveries(fault_folders)
+    print(
+        f"{len(valid_cells)}/{len(cells)} valid cells; attempts {dict(Counter(r['status'] for r in rows))}"
+    )

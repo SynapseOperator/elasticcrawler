@@ -17,6 +17,33 @@ OUT = ROOT / "artifacts/p7-1"
 STUDIES = ("S3", "S4Pause", "S4Kill", "Net", "Partition")
 
 
+def study_evidence(study):
+    if study == "S3":
+        return [
+            "postgres-before.json",
+            "postgres-after.json",
+            "postgres-activity.jsonl",
+            "postgres-summary.json",
+        ]
+    files = ["network.json"] if study in {"Net", "Partition"} else []
+    if study != "Net":
+        files.extend(["faults.json", "recovery.json", "delivery-timeline.json"])
+    if study in {"S4Pause", "Partition"}:
+        files.append("fencing-probe.json")
+    return files
+
+
+def verified_study(folder, record):
+    return (
+        verified(folder)
+        and read(folder / "metrics.json")["run_id"] == record["run_id"]
+        and all(
+            (folder / f).is_file() and (folder / f).stat().st_size
+            for f in study_evidence(record["study"])
+        )
+    )
+
+
 def schedule(spec):
     for study in STUDIES:
         config = spec[study]
@@ -51,6 +78,7 @@ def one(folder, spec):
     result = trial.execute(group, condition, record["pairs"], study=study)
     if read(folder / "storage/export/reconciliation.json")["ok"] is not True:
         raise ValueError("trial did not reconcile")
+    result["evidence"].extend(study_evidence(group))
     save(folder / "metrics.json", result)
 
 
@@ -60,7 +88,7 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
     for file in prior:
         previous = read(file)
         if previous["status"] == "valid" and not pilot_profile:
-            if previous["protocol"] != fingerprint() or not verified(file.parent):
+            if previous["protocol"] != fingerprint() or not verified_study(file.parent, previous):
                 raise ValueError(f"existing evidence or protocol changed: {file}")
             return
         if previous["status"] == "running":
@@ -71,7 +99,7 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
                 raise RuntimeError(
                     f"inspect still-live trial {previous['run_id']} before restarting"
                 )
-            if (file.parent / "metrics.json").exists() and verified(file.parent):
+            if (file.parent / "metrics.json").exists() and verified_study(file.parent, previous):
                 previous.update(status="valid", end_utc=utc(), recovered_journal=True)
                 save(file, previous)
                 if not pilot_profile:
@@ -111,7 +139,7 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
     record.update(
         end_utc=utc(),
         exit_code=code,
-        status="valid" if code == 0 and verified(folder) else "failed",
+        status="valid" if code == 0 and verified_study(folder, record) else "failed",
     )
     save(folder / "trial.json", record)
     print(f"{record['end_utc']} {record['status']} {run_id}", flush=True)
@@ -121,7 +149,9 @@ def run_attempt(spec, group, condition, rep, pilot_profile, retry):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=["plan", "status", "pilot", "run", "summarize", "one"])
+    cli.add_argument(
+        "action", choices=["plan", "status", "pilot", "run", "summarize", "redraw", "one"]
+    )
     cli.add_argument("--study", choices=STUDIES)
     cli.add_argument("--condition")
     cli.add_argument("--rep", type=int)
@@ -141,6 +171,11 @@ def main():
         from p71_analysis import analyze
 
         analyze()
+        return
+    if args.action == "redraw":
+        from p71_recovery_figures import plot
+
+        plot()
         return
     if args.action == "pilot" and not (args.study and args.condition and args.profile):
         cli.error("pilot requires --study, --condition and --profile")
