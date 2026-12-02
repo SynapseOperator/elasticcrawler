@@ -1,0 +1,37 @@
+protocol = 1
+order_seed = 20261202
+replicates = 3
+application_revision = "9b69ba5df91726825887d9e9dc85c0c64071b0d5"
+
+[E1]
+profile = "configs/formal.toml"
+conditions = ["formal"]
+[E2A]
+profile = "configs/medium.toml"
+conditions = ["io-async-10","io-thread-10","io-async-50","io-thread-50","io-async-200","io-thread-200","io-async-500","io-thread-500"]
+[E2B]
+profile = "configs/medium.toml"
+conditions = ["parse-small-sync-1","parse-small-thread-1","parse-small-thread-2","parse-small-thread-4","parse-small-thread-8","parse-small-process-1","parse-small-process-2","parse-small-process-4","parse-small-process-8","parse-large-sync-1","parse-large-thread-1","parse-large-thread-2","parse-large-thread-4","parse-large-thread-8","parse-large-process-1","parse-large-process-2","parse-large-process-4","parse-large-process-8"]
+[E3]
+profile = "configs/p7-scale.toml"
+conditions = ["n1","n2","n4","n8"]
+[E4]
+profile = "configs/p7-scale.toml"
+conditions = ["control","fetcher","parser"]
+[E5]
+profile = "configs/formal.toml"
+sets = ["fetcher","replica","node"]
+transitions = ["2-3","4-5","5-4"]
+algorithms = ["modulo","ring-1","ring-8","ring-32","ring-128","ring-256"]
+[E5R]
+profile = "configs/p7-scale.toml"
+conditions = ["resize"]
+[E6]
+profile = "configs/medium.toml"
+conditions = ["fixed-1","fixed-4","elastic"]
+[E7A]
+profile = "synthetic-url-sets"
+conditions = ["exact","p01","p001","p0001"]
+[E7B]
+profile = "configs/p7-scale.toml"
+conditions = ["exact","p01","p001","p0001"]
