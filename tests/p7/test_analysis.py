@@ -10,6 +10,7 @@ from scripts.p7_analysis import (
     load_trials,
     units,
     verify_figure_data,
+    verify_metrics,
     write_tables,
 )
 
@@ -69,6 +70,33 @@ def test_sample_sd_scaling_and_matched_resource_windows():
     )
     assert units("redis_cpu_cores_sample_mean") == "CPU cores"
     assert units("postgres_memory_bytes_sample_peak") == "B"
+    assert units("parser_working_set_bytes_sample_mean") == "B"
+    assert units("wrong_body_bytes") == "count"
+    assert units("max_fetcher_page_fraction") == units("fetcher_pages_cv") == "ratio"
+    assert units("close_ms") == "Unix ms"
+
+
+def test_sql_fetcher_work_imbalance_uses_all_scored_pages(tmp_path):
+    score = {"ok": True, "successful_pages": 8, "target_pages": 8, "coverage": 1}
+    (tmp_path / "reconciliation.json").write_text(json.dumps(score))
+    sql = tmp_path / "distributed-state.json"
+    sql.write_text(json.dumps({"postgres": {"fetcher_tasks": {"a": 2, "b": 6}}}))
+    report = {
+        "valid": True,
+        "evidence": ["reconciliation.json", sql.name],
+        "metrics": {
+            "business_seconds": 2,
+            "pages_per_second": 4,
+            "successful_pages": 8,
+            "workers_fetching": 2,
+            "workers_parsing": 2,
+        },
+    }
+    result = verify_metrics(tmp_path, "E3", "n2", report)
+    assert (result["max_fetcher_page_fraction"], result["fetcher_pages_cv"]) == (0.75, 0.5)
+    sql.write_text(json.dumps({"postgres": {"fetcher_tasks": {"a": 2, "b": 4}}}))
+    with pytest.raises(ValueError, match="SQL Fetcher page totals"):
+        verify_metrics(tmp_path, "E3", "n2", report)
 
 
 def test_broken_identity_and_input_checks_preserve_failed_attempts(tmp_path):

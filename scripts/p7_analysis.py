@@ -85,6 +85,12 @@ def conditions(matrix):
 
 
 def units(metric):
+    if metric == "wrong_body_bytes":
+        return "count"  # pages whose observed byte length differs from truth
+    if metric in {"start_ms", "close_ms"}:
+        return "Unix ms"
+    if metric == "input_seed":
+        return "seed"
     if metric.endswith("replica_seconds") or metric in {
         "desired_business_seconds",
         "pod_business_seconds",
@@ -110,7 +116,7 @@ def units(metric):
         return "CPU s" if "cpu_" in metric else "s"
     if "_cpu_cores_" in metric:
         return "CPU cores"
-    if "_memory_bytes_" in metric:
+    if metric.endswith(("_bytes_sample_mean", "_bytes_sample_peak")):
         return "B"
     if metric == "redis_commands_per_second":
         return "commands/s"
@@ -258,6 +264,20 @@ def verify_metrics(folder, study, condition, report):
         for name in ("coverage", "successful_pages", "observed_edges", "missing_pages"):
             if name in values and values[name] != score[name]:
                 raise ValueError(f"reconciliation mismatch for {name}: {folder}")
+        if study in {"E1", "E3"}:
+            counts = list(
+                read(matches[0].with_name("distributed-state.json"))["postgres"][
+                    "fetcher_tasks"
+                ].values()
+            )
+            nodes = 4 if study == "E1" else int(condition[1:])
+            if len(counts) != nodes or min(counts) < 1 or sum(counts) != score["successful_pages"]:
+                raise ValueError(f"SQL Fetcher page totals disagree with scored run: {folder}")
+            values = {
+                **values,
+                "max_fetcher_page_fraction": max(counts) / sum(counts),
+                "fetcher_pages_cv": statistics.pstdev(counts) / statistics.mean(counts),
+            }
     if study == "E6":
         with (folder / "samples.jsonl").open(encoding="utf-8") as stream:
             series = [json.loads(line) for line in stream if line.strip()]

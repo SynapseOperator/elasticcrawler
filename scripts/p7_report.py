@@ -318,12 +318,21 @@ def evaluation(data, env, zh, figs):
         }
         if results:
             best = max(results, key=results.get)
+            cold = field("E2B", best, "cold_documents_per_second")
+            sync = field("E2B", f"parse-{load}-sync-1", "steady_documents_per_second")
             a(
                 t(
                     f"For {load} documents the largest measured mean warm throughput was {fmt(results[best])} documents/s with {best}.",
                     f"{'原始小页' if load == 'small' else '扩展大页'}的最高平均稳态吞吐为 {fmt(results[best])} 文档/s，配置为 {best}。",
                 )
             )
+            if cold and sync:
+                a(
+                    t(
+                        f"The same executor delivered {fmt(cold)} documents/s with startup included. Its warm rate relative to direct synchronous parsing was {fmt(results[best] / sync)}×.",
+                        f"该配置计入启动与关闭后为 {fmt(cold)} 文档/s，其稳态吞吐相对直接同步解析为 {fmt(results[best] / sync)} 倍。",
+                    )
+                )
     a(
         t(
             "lxml uses native code, while Python extraction, executor scheduling and process serialization still cost time. These trials measure their joint effect. RSS sums the sampled parent and descendants and can count shared pages twice. Server CPU, request errors and small sample sizes limit inference.",
@@ -356,6 +365,12 @@ def evaluation(data, env, zh, figs):
                 ("Speedup (×)", "加速比", "scaling_speedup", 1),
                 ("Efficiency (%)", "并行效率 (%)", "parallel_efficiency", 100),
                 ("Peak backlog", "积压峰值", "pages_backlog_peak", 1),
+                (
+                    "Maximum Fetcher share (%)",
+                    "最忙 Fetcher 页数占比 (%)",
+                    "max_fetcher_page_fraction",
+                    100,
+                ),
                 ("Redis CPU cores", "Redis CPU 核", "redis_cpu_cores_sample_mean", 1),
                 ("PostgreSQL CPU cores", "PostgreSQL CPU 核", "postgres_cpu_cores_sample_mean", 1),
             ],
@@ -374,7 +389,21 @@ def evaluation(data, env, zh, figs):
                 "8 组时实测加速比为 " + value("E3", "n8", "scaling_speedup") + "，理想参考值为 8。",
             )
         )
+        one = field("E3", "n1", "pages_per_second")
+        eight = field("E3", "n8", "pages_per_second")
+        a(
+            t(
+                f"Across the two endpoints mean rates changed from {fmt(one)} to {fmt(eight)} pages/s. Redis occupied {value('E3', 'n1', 'redis_cpu_cores_sample_mean')} and {value('E3', 'n8', 'redis_cpu_cores_sample_mean')} sampled CPU cores respectively. Corresponding PostgreSQL loads were {value('E3', 'n1', 'postgres_cpu_cores_sample_mean')} and {value('E3', 'n8', 'postgres_cpu_cores_sample_mean')} cores. The shared services handle delivery and persistence throughout the run. The experiment did not isolate the contribution of any single service to elapsed time.",
+                f"从 1 组扩到 8 组，平均吞吐从 {fmt(one)} 变为 {fmt(eight)} 页/s。Redis 采样 CPU 负载分别为 {value('E3', 'n1', 'redis_cpu_cores_sample_mean')} 和 {value('E3', 'n8', 'redis_cpu_cores_sample_mean')} 核，同期 PostgreSQL 分别占用 {value('E3', 'n1', 'postgres_cpu_cores_sample_mean')} 和 {value('E3', 'n8', 'postgres_cpu_cores_sample_mean')} 核。共享服务同时承接任务交付和持久化工作，单个组件对业务耗时的因果贡献尚未分离。",
+            )
+        )
     a(mdplots("E3"))
+    a(
+        t(
+            "Fresh Compose projects also produce fresh Fetcher hostnames. These identities enter the hash ring, so page ownership can differ between repetitions at equal replica counts despite identical host-to-partition mappings. Per-node SQL page counts quantify this source of dispersion.",
+            "独立 Compose 项目产生新的 Fetcher 主机名，这些标识参与一致性哈希。同样的副本数与 Host→分区映射依然可以形成不同的分区→节点分配。每轮 SQL 页数按实际处理节点统计，可衡量这部分变动。",
+        )
+    )
     a(t("## E4. Recovery after a worker kill", "## E4　Worker 宕机接管"))
     a(
         block(
@@ -525,6 +554,16 @@ def evaluation(data, env, zh, figs):
                 f"4→5 时，128 虚拟节点的一致性哈希平均迁移 {ring}% 分区，取模迁移 {mod}%。均匀分布理论参考值分别为 20% 和 80%。64 个离散分区会产生有限输入偏差，每个成员集合的结果是确定的。迁移发生在分区权限层，Redis 消息数据保留原位。",
             )
         )
+        one = field("E5", "4-5-ring-1", "partition_cv")
+        many = field("E5", "4-5-ring-128", "partition_cv")
+        tasks = field("E5", "4-5-ring-128", "page_cv")
+        if None not in (one, many, tasks):
+            a(
+                t(
+                    f"After adding the fifth node, mean partition-count CV was {fmt(one)} with one virtual node and {fmt(many)} with 128. Weighting the same 128-vnode allocations by the formal graph's page counts yielded CV {fmt(tasks)}. Only 200 distinct hosts occupy the 64 partitions.",
+                    f"增加第五个节点后，一致性哈希在 1 和 128 个虚拟节点下，分区数量的平均变异系数分别为 {fmt(one)} 和 {fmt(many)}。对相同的 128 虚拟节点分配按正式图页面数加权，工作量变异系数为 {fmt(tasks)}。正式图中 200 个 Host 映射到 64 个分区。",
+                )
+            )
     a(mdplots("E5"))
     a(t("## E6. Elastic capacity and time", "## E6　弹性伸缩与资源效率"))
     a(
@@ -571,6 +610,16 @@ def evaluation(data, env, zh, figs):
                 f"业务期加统一 90 秒观测尾期，KEDA 平均期望副本占用为 {fmt(elastic)} 副本秒，相对固定 4 副本的变化为 {fmt((elastic / fixed - 1) * 100)}%。积分采用相邻观测的左端值，实际 Pod 与有效会话另行积分。该结论受实验批次延迟约束。",
             )
         )
+        one_time = field("E6", "fixed-1", "business_seconds")
+        four_time = field("E6", "fixed-4", "business_seconds")
+        auto_time = field("E6", "elastic", "business_seconds")
+        if one_time and four_time and auto_time is not None:
+            a(
+                t(
+                    f"Elastic completion time differed by {fmt(100 * (auto_time / one_time - 1))}% from Fixed-1 and {fmt(100 * (auto_time / four_time - 1))}% from Fixed-4. A positive difference denotes a longer elapsed time.",
+                    f"KEDA 业务耗时相对 Fixed-1 变化 {fmt(100 * (auto_time / one_time - 1))}%，相对 Fixed-4 变化 {fmt(100 * (auto_time / four_time - 1))}%。正值表示业务完成耗时更长。",
+                )
+            )
     a(mdplots("E6"))
     a(t("## E7. Exact and probabilistic admission", "## E7　精确与概率去重"))
     a(
