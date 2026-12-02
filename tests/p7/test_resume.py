@@ -78,3 +78,26 @@ def test_filtered_status_counts_only_selected_replicate(tmp_path, monkeypatch, c
     )
     p7.main()
     assert capsys.readouterr().out.split()[:5] == ["E5", "1", "planned", "1", "valid"]
+
+
+def test_retry_keeps_failed_kubernetes_evidence_and_requires_quiet_namespace(tmp_path, monkeypatch):
+    monkeypatch.setattr(p7, "OUT", tmp_path)
+    folder = tmp_path / "E6/fixed-1/r1/orphan"
+    folder.mkdir(parents=True)
+    record = dict(status="failed", run_id="orphan", experiment_id="E6", reason="export failed")
+    p7.save(folder / "trial.json", record)
+    queries = []
+
+    def capture(*args):
+        queries.append(args)
+        return "pod/parser-ready" if len(queries) == 1 else ""
+
+    monkeypatch.setattr(p7, "capture", capture)
+    with pytest.raises(RuntimeError, match="still owns active workloads"):
+        p7.reconcile_interrupted()
+    p7.reconcile_interrupted()
+    assert p7.read(folder / "trial.json") == record
+    assert all(
+        "ec-p6-orphan" in q and "get" in q and "app.kubernetes.io/name!=results" in q
+        for q in queries
+    )

@@ -78,6 +78,54 @@ def verified(directory):
     )
 
 
+def ensure_workloads_stopped(record):
+    """A failed controller can leave an experiment running on the shared host."""
+    study, run = record["experiment_id"], record["run_id"]
+    if study in {"E1", "E3", "E4", "E5R"}:
+        active = capture(
+            "docker",
+            "ps",
+            "-q",
+            "--filter",
+            f"label=com.docker.compose.project=elasticcrawler-p7-{run}",
+        )
+    elif study in {"E7A", "E7B"}:
+        active = capture(
+            "docker",
+            "ps",
+            "-q",
+            "--filter",
+            "label=ec.p7=e7",
+            "--filter",
+            f"name=^/ec-p7-e7-{run}$",
+        )
+    elif study == "E6":
+        # The retained results Pod sleeps indefinitely in a parked namespace.
+        # Include Pending work as well as running resources during a failed deploy.
+        active = capture(
+            "kubectl",
+            "--kubeconfig",
+            "artifacts/p6/kubeconfig",
+            "--context",
+            "kind-elasticcrawler-p6",
+            "-n",
+            f"ec-p6-{run}",
+            "get",
+            "pods",
+            "-l",
+            "app.kubernetes.io/name!=results",
+            "--field-selector=status.phase!=Succeeded,status.phase!=Failed",
+            "-o",
+            "name",
+        )
+    else:
+        return
+    if active:
+        raise RuntimeError(
+            f"Unfinished {run} still owns active workloads; inspect it before measuring"
+        )
+
+
 def reconcile_interrupted():
     """Run under the schedule lock. A child can outlive a killed scheduler."""
     pending = []
@@ -85,6 +133,8 @@ def reconcile_interrupted():
         record = read(path)
         if record["status"] == "running":
             pending.append((path, record))
+        elif record["status"] == "failed":
+            ensure_workloads_stopped(record)
     if not pending:
         return
     # Older attempts have no stored PID. Each runner receives its unique output
@@ -110,38 +160,7 @@ def reconcile_interrupted():
                 recovered_metadata=True,
             )
         else:
-            # A dead driver can leave its namespaced workers processing the run.
-            experiment = record["experiment_id"]
-            run = record["run_id"]
-            if experiment in {"E1", "E3", "E4", "E5R"}:
-                active = capture(
-                    "docker",
-                    "ps",
-                    "-q",
-                    "--filter",
-                    f"label=com.docker.compose.project=elasticcrawler-p7-{run}",
-                )
-            elif experiment == "E6":
-                active = capture(
-                    "kubectl",
-                    "--kubeconfig",
-                    "artifacts/p6/kubeconfig",
-                    "-n",
-                    f"ec-p6-{run}",
-                    "get",
-                    "pods",
-                    "-l",
-                    "app.kubernetes.io/name in (fetcher,parser)",
-                    "--field-selector=status.phase=Running",
-                    "-o",
-                    "name",
-                )
-            else:
-                active = ""
-            if active:
-                raise RuntimeError(
-                    f"Unfinished {run} still owns active workloads; inspect it before measuring"
-                )
+            ensure_workloads_stopped(record)
             record.update(
                 status="interrupted",
                 reason="scheduler stopped before the trial produced valid evidence",
