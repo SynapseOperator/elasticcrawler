@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -12,6 +13,24 @@ from redis import Redis
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from p7_compose import SAMPLE, validate_terminal, window_ms
 from p7_compose_resources import summarize
+from p7_ttl import PROTOCOL, plan, tuning
+
+
+def test_supplement_changes_only_registered_validity_periods():
+    with PROTOCOL.open("rb") as stream:
+        spec = tomllib.load(stream)
+    order = list(plan(spec))
+    assert order == list(plan(spec))
+    assert sorted(order) == sorted((c, r) for c in ("short", "long") for r in (1, 2, 3))
+    for c, factor in (("short", 0.6), ("long", 1.5)):
+        changed = tuning(spec, c)
+        baseline = tuning(spec, "default")
+        for k in ("member_ttl_ms", "lease_ttl_ms"):
+            assert changed[k] == factor * baseline[k]
+        for k in ("heartbeat_ms", "renew_ms", "drain_ms"):
+            assert changed[k] == baseline[k]
+    with pytest.raises(ValueError):
+        tuning({**spec, "short": {**spec["short"], "lease_ttl_ms": 3000}}, "short")
 
 
 def test_redis_time_excludes_staging_and_requires_the_registered_fleet():

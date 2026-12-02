@@ -176,7 +176,7 @@ class Trial:
                 )
                 stop.wait(max(0, 5 - (time.monotonic() - stamp)))
 
-    def execute(self, experiment, condition, nodes):
+    def execute(self, experiment, condition, nodes, *, ttl=None):
         output = self.output
         profile = Config.from_file(ROOT / self.profile)
         revision = subprocess.check_output(
@@ -251,6 +251,7 @@ class Trial:
                 parser_workers=4,
                 partitions=64,
                 automatic_recovery=True,
+                **(ttl or {}),
             ),
         )
         old = self.docker(
@@ -300,6 +301,11 @@ class Trial:
                 "2",
                 "--rate",
                 "30",
+                *(
+                    arg
+                    for key, val in (ttl or {}).items()
+                    for arg in ("--" + key.replace("_", "-"), str(val))
+                ),
             )
             timings["deployment_seconds"] = now() - deployed
             starting = now()
