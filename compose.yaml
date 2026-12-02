@@ -41,6 +41,7 @@ services:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
       - ./scripts:/app/scripts:ro
+      - ./experiments:/app/experiments:ro
       - ./deploy:/app/deploy:ro
       - ./configs:/app/configs:ro
       - ./pyproject.toml:/app/pyproject.toml:ro

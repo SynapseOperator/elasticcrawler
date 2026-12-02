@@ -1,0 +1,9 @@
+seed = 20261130
+sites = 200
+pages = 20000
+min_links = 10
+max_links = 30
+internal_ratio = 0.8
+delay_ms = 0
+faults = false
+timeout_ms = 1000

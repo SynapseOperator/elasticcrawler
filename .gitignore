@@ -4,6 +4,8 @@
 *.jsonl
 *.ndjson
 *.csv
+!/experiments/results/*.csv
+!/experiments/results/figures/figure-data.csv
 /artifacts/
 /experiments/output/
 /.env

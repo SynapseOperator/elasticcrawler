@@ -32,6 +32,14 @@ jobs:
         run: make lint
       - name: Run regression, partition, membership and fencing tests with real stores
         run: make test
+      - name: Reproduce a P7 ring comparison and re-read its raw evidence
+        run: |
+          .venv/bin/python scripts/p7.py run --experiment E5 --condition 4-5-ring-128 --rep 1
+          .venv/bin/python scripts/p7_analysis.py --root artifacts/p7 --output artifacts/p7/summary
+      - name: Verify published statistics and regenerate the figures from the compact dataset
+        run: |
+          .venv/bin/python -m pip install -r experiments/requirements-analysis.txt
+          .venv/bin/python scripts/p7_publish.py redraw
       - name: Export and traverse the small fixture
         run: make truth
       - name: Validate Compose configuration

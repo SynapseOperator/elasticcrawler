@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — P6
+## Unreleased — P7
+
+- Added the frozen E1–E7 protocol, serial experiment runner, attempt-level evidence and offline statistical analysis.
+- Added a bounded blocking HTTP comparison, executor resource measurements and experimental Redis Bloom admission with independent discovery audits.
+- Recorded per-run business time, complete SQL graph scores, delivery recovery, ownership handoff and matched KEDA capacity windows.
+
+## P6
 
 - Added an isolated kind deployment, run-scoped Secrets, durable stores, one-shot initialization, coordination and independently scored exports.
 - Added Parser autoscaling from native Redis Streams lag and pending metrics, Pod lifecycle handling and a provisioned Grafana replica dashboard.

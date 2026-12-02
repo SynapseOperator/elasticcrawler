@@ -105,3 +105,9 @@ P1–P5 支持单节点基线、分布式爬取、分区交接、Worker 自动�
 ![Grafana 中的 Parser 副本、会话、未投递消息与待确认消息](docs/images/keda-autoscaling.png)
 
 [Pods · ScaledObject · HPA](docs/images/kubernetes-run.png)
+
+## 量化实验
+
+三轮独立 HTTP 爬取均完整匹配 160,000 页和 3,200,474 条有向边，每页的正文长度和 SHA-256 全部一致。在独立的 20,000 页扩展实验中，同一台物理主机上的 Fetcher–Parser 从 1 对增加至 8 对时，平均吞吐从 172.51 提升至 505.31 页/秒。[逐轮数据与图表](experiments/results/README.md)
+
+七组实验覆盖全图正确性、抓取与解析性能、水平扩展、故障接管、分区迁移、KEDA 伸缩和 Bloom 去重。运行器支持按条件复跑和断点续跑，统计与出图可以直接读取原始记录。[冻结协议](experiments/protocol.md) · [复现命令](experiments/README.md) · [中文实验报告](docs/evaluation.zh-CN.md)

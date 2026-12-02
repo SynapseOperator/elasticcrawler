@@ -9,10 +9,10 @@
 | P4 | Automatic Frontier and Pages recovery, Parser sessions, outbox inspection and fault-aware closure | Real Worker kills, pause/resume, Coordinator restart and complete reconciliation. [Operator guide and evidence](fault-recovery.md) |
 | P5 | Read-only console, Prometheus and five provisioned Grafana dashboards | Inspect seeded work, partition handoff, real Worker failures, backlog and scored SQL exports. [Reproduce the monitoring trials](demo.md) |
 | P6 | Kubernetes workloads and KEDA | Observe external metrics, Pod readiness, application membership, actual message processing and full SQL reconciliation. [Local cluster](kubernetes.md) |
-| P7 | E1–E7 trials and analysis | Repeatable scripts, raw observations and variance |
+| P7 | E1–E7 trials and analysis | Frozen conditions, independent full-graph reconciliation, per-trial observations and sample variance |
 | P8 | Consolidation, technical report and demonstration | Independent reproduction from a clean checkout |
 
-## Planned experiments
+## Quantitative experiments
 
 Only the self-hosted SimWeb target is eligible for load testing. Record configuration and oracle digest, code and image revisions, resources, concurrency and cache state. Run each condition at least three times. Publish per-trial observations with mean and standard deviation.
 
