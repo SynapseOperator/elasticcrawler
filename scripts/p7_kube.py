@@ -59,7 +59,7 @@ def integrate(rows, start, end, getter):
     return total
 
 
-def run_trial(run, condition, revision, output):
+def run_trial(run, condition, revision, output, natural=False):
     def manage(action, *extra):
         subprocess.run(
             [
@@ -79,7 +79,14 @@ def run_trial(run, condition, revision, output):
     initial = 4 if condition == "fixed-4" else 1
     fetchers = 3
     started = time.perf_counter()
-    tuning = ["--demo-parser-delay-ms", "120", "--prefetch", "1", "--parser-workers", "1"]
+    tuning = [
+        "--demo-parser-delay-ms",
+        "0" if natural else "120",
+        "--prefetch",
+        "1",
+        "--parser-workers",
+        "1",
+    ]
     manage(
         "deploy",
         "--profile",
@@ -208,7 +215,7 @@ def run_trial(run, condition, revision, output):
     if condition == "elastic":
         scaling = scale_summary(rows)
         save(output / "autoscale.json", scaling)
-        if (
+        if not natural and (
             scaling["max_ready"] <= 1
             or not scaling["added_processing_nodes"]
             or scaling["final"]["ready"] != 1
@@ -236,6 +243,10 @@ def run_trial(run, condition, revision, output):
         ],
     )
     save(output / "hpa-events.json", c.obj("get", "events"))
+    from p6_monitoring_smoke import verify as verify_monitoring
+
+    verify_monitoring(run, require_hpa=condition == "elastic")
+    shutil.copyfile(p6.OUT / run / "monitoring-smoke.json", output / "monitoring-smoke.json")
     manage("park")
     save(
         output / "metrics.json",
@@ -248,6 +259,7 @@ def run_trial(run, condition, revision, output):
                 "resources.jsonl",
                 "inputs.json",
                 "pod-images.json",
+                "monitoring-smoke.json",
                 "hpa-events.json",
                 "export/reconciliation.json",
                 "export/distributed-state.json",
@@ -264,5 +276,16 @@ if __name__ == "__main__":
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--condition", required=True, choices=["fixed-1", "fixed-4", "elastic"])
     cli.add_argument("--revision", required=True)
+    cli.add_argument(
+        "--observe-natural",
+        action="store_true",
+        help="supplementary no-delay observation outside the primary matrix",
+    )
     args = cli.parse_args()
-    run_trial(args.run_id, args.condition, args.revision, args.output.resolve())
+    if args.observe_natural:
+        if not args.output.resolve().is_relative_to(p6.ROOT / "artifacts/p7/supplement"):
+            cli.error("write the supplementary observation under artifacts/p7/supplement")
+        args.output.mkdir(parents=True, exist_ok=False)
+    run_trial(
+        args.run_id, args.condition, args.revision, args.output.resolve(), args.observe_natural
+    )
