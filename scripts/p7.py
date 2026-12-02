@@ -81,7 +81,7 @@ def verified(directory):
 def ensure_workloads_stopped(record):
     """A failed controller can leave an experiment running on the shared host."""
     study, run = record["experiment_id"], record["run_id"]
-    if study in {"E1", "E3", "E4", "E5R"}:
+    if study in {"E1", "E3", "E4", "E4TTL", "E5R"}:
         active = capture(
             "docker",
             "ps",
@@ -129,7 +129,10 @@ def ensure_workloads_stopped(record):
 def reconcile_interrupted():
     """Run under the schedule lock. A child can outlive a killed scheduler."""
     pending = []
-    for path in OUT.glob("E*/*/r*/*/trial.json"):
+    for path in itertools.chain(
+        OUT.glob("E*/*/r*/*/trial.json"),
+        OUT.glob("supplement/e4-ttl/*/r*/*/trial.json"),
+    ):
         record = read(path)
         if record["status"] == "running":
             pending.append((path, record))

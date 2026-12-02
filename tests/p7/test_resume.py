@@ -8,6 +8,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import p7
 
 
+def test_supplementary_fault_runner_is_part_of_the_same_workload_fence(tmp_path, monkeypatch):
+    monkeypatch.setattr(p7, "OUT", tmp_path)
+    folder = tmp_path / "supplement/e4-ttl/short/r1/in-flight"
+    folder.mkdir(parents=True)
+    record = {"run_id": "in-flight", "experiment_id": "E4TTL", "status": "failed"}
+    p7.save(folder / "trial.json", record)
+    queries = []
+
+    def active(*args):
+        queries.append(args)
+        return "dc38a"
+
+    monkeypatch.setattr(p7, "capture", active)
+    with pytest.raises(RuntimeError, match="still owns active workloads"):
+        p7.reconcile_interrupted()
+    assert queries[0][-1] == "label=com.docker.compose.project=elasticcrawler-p7-in-flight"
+
+
 def test_orphaned_scheduler_preserves_live_runner_and_adopts_finished_result(tmp_path, monkeypatch):
     monkeypatch.setattr(p7, "OUT", tmp_path)
     folder = tmp_path / "E2B/parse-small-sync-1/r1/orphan"

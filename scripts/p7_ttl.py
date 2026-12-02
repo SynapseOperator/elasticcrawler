@@ -11,7 +11,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from p7 import OUT, ROOT, exclusive, read, save, utc
+from p7 import OUT, ROOT, exclusive, read, reconcile_interrupted, save, utc
 from p7_compose import Trial
 
 PROTOCOL = ROOT / "experiments/e4-ttl.toml"
@@ -91,9 +91,6 @@ def execute(spec, condition, rep):
                 raise ValueError("registered supplement differs from existing valid trial")
             evidence(file.parent, spec, condition)
             return
-        if previous["status"] == "running":
-            previous.update(status="interrupted", reason="previous scheduler ended early")
-            save(file, previous)
     run = f"p7-e4-ttl-{condition}-{rep}-{uuid.uuid4().hex[:7]}"
     out = parent / run
     out.mkdir(parents=True)
@@ -219,6 +216,7 @@ def main():
         spec = tomllib.load(f)
     if args.action == "run":
         with exclusive():
+            reconcile_interrupted()
             for c, r in plan(spec):
                 if args.condition in (None, c) and args.rep in (None, r):
                     execute(spec, c, r)
