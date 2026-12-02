@@ -51,7 +51,9 @@ def fmt(x):
 
 
 def load(summary):
+    ttl_path = summary.parent / "supplement/e4-ttl-summary.csv"
     return {
+        "ttl": rows(ttl_path) if ttl_path.is_file() else [],
         "trials": rows(summary / "trials.csv"),
         "stats": {
             (r["experiment_id"], r["condition_id"], r["metric"]): r
@@ -101,7 +103,7 @@ def evaluation(data, env, zh, figs):
         first, *others = paths
         base = "../experiments/results/figures/"
         return (
-            f"![{study}]( {base}{first}.png )".replace("]( ", "](").replace(".png )", ".png)")
+            f"![{study}]({base}{first}.png)"
             + "\n\n"
             + " · ".join(f"[{f} · SVG]({base}{f}.svg)" for f in [first, *others])
         )
@@ -422,6 +424,57 @@ def evaluation(data, env, zh, figs):
                 )
             )
     a(mdplots("E4"))
+    if data["ttl"]:
+        ttl = {(r["condition"], r["metric"]): r for r in data["ttl"]}
+        a(t("### Sensitivity to expiry periods", "### 有效期敏感性补充"))
+        a(
+            t(
+                "This separately preregistered comparison reuses the three default Fetcher-kill trials. Short and long regimes add three independent trials each. The membership and lease TTLs change together while heartbeat and renewal cadence remain constant. Supplemental runs followed the main blocks.",
+                "单独预注册的补充对照复用三轮默认 Fetcher 故障记录，短、长两种设置分别新增三轮独立运行。联合改变成员和租约有效期，保持心跳与续约周期不变。补充运行在主区组之后执行。",
+            )
+            + " [Protocol](../experiments/e4-ttl.md)"
+        )
+        columns = [
+            ("detection_ms", 0.001, t("Detection (s)", "检测 (s)")),
+            ("takeover_ms", 0.001, t("Authority (s)", "新授权 (s)")),
+            ("drain_ms", 0.001, t("Drain (s)", "恢复全部 (s)")),
+            ("heartbeats_per_second", 1, t("Heartbeats/s", "心跳/s")),
+            ("renewals_per_second", 1, t("Lease renewals/s", "续约/s")),
+            ("other_expired_sessions", 1, t("Other expired sessions", "其他过期会话")),
+        ]
+        tests = []
+        for regime, durations in [
+            ("short", "6 / 9"),
+            ("default", "10 / 15"),
+            ("long", "15 / 22.5"),
+        ]:
+            line = [regime, durations, ttl[regime, "drain_ms"]["n"]]
+            for metric, multiplier, _ in columns:
+                record = ttl[regime, metric]
+                line.append(
+                    "—"
+                    if not record["mean"]
+                    else f"{fmt(float(record['mean']) * multiplier)} ± {fmt(float(record['sample_sd']) * multiplier) if record['sample_sd'] else '—'}"
+                )
+            tests.append(line)
+        a(
+            table(
+                [
+                    t("Regime", "条件"),
+                    t("Member / lease (s)", "成员 / 租约 (s)"),
+                    "n",
+                    *[c[2] for c in columns],
+                ],
+                tests,
+            )
+        )
+        a(
+            t(
+                "Other expirations count distinct sessions outside the intentionally killed one. These observations cannot estimate a production false-expiry probability or separate the member timeout from the partition timeout. Redis command rate includes both control and data work. Detailed trial values retain the injection and recovery evidence.",
+                "其他过期数按遭遇非计划失效的不同会话计数。该对照无法给出生产环境中误判概率，也无法分离两个有效期的独立影响。Redis 命令率同时包含控制面与数据面。逐轮记录保留故障注入与接管证据。",
+            )
+            + " [TTL trials](../experiments/results/e4-ttl-trials.csv) · [TTL summary](../experiments/results/e4-ttl-summary.csv)"
+        )
     a(t("## E5. Ownership migration and balance", "## E5　一致性哈希迁移与均衡"))
     a(
         block(
@@ -894,6 +947,7 @@ def delivery(root, data, env, cn, figures):
     content = cn.split("## E1", 1)[1].split("## 综合讨论", 1)[0].strip()
     content = ("## E1" + content).replace("\n## E", "\n### E").replace("## E1", "### E1", 1)
     content = content.replace("../experiments/results/figures/", relative(figures, root) + "/")
+    content = content.replace("../experiments/", relative(ROOT / "experiments", root) + "/")
     a(content)
     a("## 6. 综合发现")
     a(cn.split("## 综合讨论", 1)[1].split("## 局限", 1)[0].strip())
