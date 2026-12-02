@@ -239,6 +239,20 @@ def run_trial(run, condition, revision, output, natural=False):
     if condition == "elastic":
         verify(run)
         shutil.copyfile(p6.OUT / run / "verified.json", output / "keda-verified.json")
+        scaled = c.obj("get", "scaledobject/elasticcrawler-parser")
+        hpa = c.obj("get", "hpa/keda-hpa-elasticcrawler-parser")
+        save(
+            output / "scaling-authority.json",
+            {
+                "scaledobject_uid": scaled["metadata"]["uid"],
+                "trigger_types": [t["type"] for t in scaled["spec"]["triggers"]],
+                "hpa_uid": hpa["metadata"]["uid"],
+                "owners": hpa["metadata"]["ownerReferences"],
+                "target": hpa["spec"]["scaleTargetRef"],
+                "minimum": hpa["spec"]["minReplicas"],
+                "maximum": hpa["spec"]["maxReplicas"],
+            },
+        )
     save(
         output / "pod-images.json",
         [
@@ -273,7 +287,11 @@ def run_trial(run, condition, revision, output, natural=False):
                 "export/reconciliation.json",
                 "export/distributed-state.json",
                 "export/export-times.json",
-                *(["autoscale.json", "keda-verified.json"] if condition == "elastic" else []),
+                *(
+                    ["autoscale.json", "keda-verified.json", "scaling-authority.json"]
+                    if condition == "elastic"
+                    else []
+                ),
             ],
         ),
     )
