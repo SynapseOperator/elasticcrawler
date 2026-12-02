@@ -37,4 +37,3 @@ for p=0,63 do add(base..'frontier:'..p..':'..row.depth,'fetchers','frontier') en
 local hit=redis.call('GET',base..'fault:hit')
 if hit then row.hit=cjson.decode(hit) end
 return cjson.encode(row)
-
