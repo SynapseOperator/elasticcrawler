@@ -63,7 +63,8 @@ def resize(trial, old, new, state):
     before = json.loads(trial.compose(*trial.controller, "partitions"))
     if not (
         len(before["desired"]) == 64
-        and before["active_members"] == old
+        and len(set(before["desired"].values())) == old
+        and sum(session.startswith("fetcher-") for session in state["members"]) == old
         and all(
             before["leases"].get(p, {}).get("valid") and before["leases"][p]["node"] == node
             for p, node in before["desired"].items()

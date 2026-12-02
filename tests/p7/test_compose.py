@@ -12,8 +12,35 @@ from redis import Redis
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from p7_compose import SAMPLE, validate_terminal, window_ms
+from p7_compose_events import resize
 from p7_compose_resources import summarize
 from p7_ttl import PROTOCOL, plan, tuning
+
+
+def test_resize_reads_members_from_probe_and_leases_from_partitions():
+    from types import SimpleNamespace
+
+    desired = {str(p): f"node-{p % 4}" for p in range(64)}
+    leases = {p: {"valid": True, "node": node} for p, node in desired.items()}
+    membership = {f"fetcher-{node}-s": node for node in set(desired.values())}
+    ids = ["a", "b", "c", "d"]
+
+    def compose(*cmd):
+        if cmd[-1] == "partitions":
+            return json.dumps(
+                {"desired": desired, "leases": leases, "generation": 1, "now_ms": 100}
+            )
+        if cmd[0] == "ps":
+            return "\n".join(ids)
+        assert "--no-recreate" in cmd and "fetcher=5" in cmd
+        ids.append("e")
+        return ""
+
+    trial = SimpleNamespace(compose=compose, controller=["ctl"])
+    assert resize(trial, 4, 5, {"members": {}}) is None
+    result = resize(trial, 4, 5, {"members": membership})
+    assert len(result["containers_before"]) == 4
+    assert len(result["containers_after"]) == 5
 
 
 def test_supplement_changes_only_registered_validity_periods():
