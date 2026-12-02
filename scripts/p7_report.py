@@ -313,7 +313,7 @@ def evaluation(data, env, zh, figs):
         a(
             t(
                 f"The observed throughput ranking changed with the budget. Async had the higher mean at {', '.join(faster['async'])}, while the thread pool led at {', '.join(faster['thread'])}. At the largest budget of 500 the mean achieved peak was {value('E2A', 'io-async-500', 'peak_http')} concurrent requests for async and {value('E2A', 'io-thread-500', 'peak_http')} for threads. The corresponding mean successful-response P95s were {value('E2A', 'io-async-500', 'p95_seconds', 1000)} and {value('E2A', 'io-thread-500', 'p95_seconds', 1000)} ms. These runs jointly measure client scheduling, HTTP libraries, local TCP, host budgets and the shared origin. They do not identify a single cause of the crossover.",
-                f"平均吞吐的领先方向随并发预算发生变化。预算为 {', '.join(faster['async'])} 时异步领先，为 {', '.join(faster['thread'])} 时线程池领先。在预算 500 下，两者实际峰值并发的轮间均值分别为 {value('E2A', 'io-async-500', 'peak_http')} 和 {value('E2A', 'io-thread-500', 'peak_http')}；成功响应的 P95 延迟均值分别为 {value('E2A', 'io-async-500', 'p95_seconds', 1000)} 和 {value('E2A', 'io-thread-500', 'p95_seconds', 1000)} ms。客户端调度、HTTP 库、本机 TCP、Host 约束和靶场共同参与，本组对照没有分离出性能转折的单一原因。",
+                f"平均吞吐的领先方向随并发预算发生变化。预算为 {', '.join(faster['async'])} 时异步领先，为 {', '.join(faster['thread'])} 时线程池领先。在预算 500 下，两者实际峰值并发的轮间均值分别为 {value('E2A', 'io-async-500', 'peak_http')} 和 {value('E2A', 'io-thread-500', 'peak_http')}。成功响应的 P95 延迟均值分别为 {value('E2A', 'io-async-500', 'p95_seconds', 1000)} 和 {value('E2A', 'io-thread-500', 'p95_seconds', 1000)} ms。客户端调度、HTTP 库、本机 TCP、Host 约束和靶场共同参与，本组对照没有分离出性能转折的单一原因。",
             )
         )
     a(
@@ -342,6 +342,8 @@ def evaluation(data, env, zh, figs):
             best = max(results, key=results.get)
             cold = field("E2B", best, "cold_documents_per_second")
             sync = field("E2B", f"parse-{load}-sync-1", "steady_documents_per_second")
+            cold_rates = {c: field("E2B", c, "cold_documents_per_second") for c in results}
+            best_cold = max(cold_rates, key=cold_rates.get)
             a(
                 t(
                     f"For {load} documents the largest measured mean warm throughput was {fmt(results[best])} documents/s with {best}.",
@@ -351,8 +353,8 @@ def evaluation(data, env, zh, figs):
             if cold and sync:
                 a(
                     t(
-                        f"The same executor delivered {fmt(cold)} documents/s with startup included. Its warm rate relative to direct synchronous parsing was {fmt(results[best] / sync)}×.",
-                        f"该配置计入启动与关闭后为 {fmt(cold)} 文档/s，其稳态吞吐相对直接同步解析为 {fmt(results[best] / sync)} 倍。",
+                        f"The same executor delivered {fmt(cold)} documents/s with startup included. Its warm rate relative to direct synchronous parsing was {fmt(results[best] / sync)}×. Across the entire cold matrix the highest mean was {fmt(cold_rates[best_cold])} documents/s with {best_cold}. The cold batch contains 256 documents.",
+                        f"该配置计入启动与关闭后为 {fmt(cold)} 文档/s，其稳态吞吐相对直接同步解析为 {fmt(results[best] / sync)} 倍。在每轮 256 个文档的完整冷启动对照中，最高均值为 {fmt(cold_rates[best_cold])} 文档/s，对应 {best_cold}。",
                     )
                 )
     a(
