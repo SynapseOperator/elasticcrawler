@@ -17,6 +17,22 @@ PLOTS = {
     "E6": ["fig11-autoscaling", "fig12-elastic-tradeoff"],
     "E7": ["fig13-membership", "fig15-bloom-coverage"],
 }
+FIGURE_TITLES = {
+    "fig01-correctness": ("Full-corpus reconciliation", "正式规模逐轮对账"),
+    "fig02-io": ("HTTP throughput, memory and latency", "HTTP 吞吐、内存与延迟"),
+    "fig04-parser": ("Cold and warm parser throughput", "冷启动与稳态解析吞吐"),
+    "fig04b-parser-resources": ("Parser speedup and memory", "解析加速比与内存"),
+    "fig05-scale": ("Single-host scaling", "同机多实例水平扩展"),
+    "fig06-resources": ("Shared services and queue load", "共享服务与队列负载"),
+    "fig07-fault": ("Worker loss and recovery time", "Worker 故障与接管时间"),
+    "fig08-fault-timeline": ("Throughput and queues during handoff", "接管期间的吞吐与队列"),
+    "fig09-hashing": ("Migration and allocation imbalance", "迁移比例与分配倾斜"),
+    "fig10-handoffs": ("Observed partition handoffs", "真实分区交接"),
+    "fig11-autoscaling": ("Parser capacity, throughput and backlog", "Parser 容量、吞吐与积压"),
+    "fig12-elastic-tradeoff": ("Elapsed time versus replica-seconds", "业务耗时与副本秒"),
+    "fig13-membership": ("Redis key memory and false positives", "Redis 键内存与误判率"),
+    "fig15-bloom-coverage": ("Coverage under probabilistic admission", "概率准入下的覆盖损失"),
+}
 
 
 def read(path):
@@ -45,7 +61,7 @@ def fmt(x):
     x = float(x)
     if x.is_integer():
         return f"{x:,.0f}"
-    if abs(x) < 0.01:
+    if abs(x) < 0.1:
         return f"{x:.5g}"
     return f"{x:,.3f}".rstrip("0").rstrip(".")
 
@@ -112,12 +128,11 @@ def evaluation(data, env, zh, figs):
         ]
         if not paths:
             return ""
-        first, *others = paths
         base = "../experiments/results/figures/"
-        return (
-            f"![{study}]({base}{first}.png)"
-            + "\n\n"
-            + " · ".join(f"[{f} · SVG]({base}{f}.svg)" for f in [first, *others])
+        return "\n\n".join(
+            f"![{t(*FIGURE_TITLES[f])}]({base}{f}.png)\n\n"
+            f"[{t(*FIGURE_TITLES[f])} · SVG]({base}{f}.svg)"
+            for f in paths
         )
 
     def block(question, hyp, method):
@@ -158,6 +173,7 @@ def evaluation(data, env, zh, figs):
             [t("Component", "组件"), t("Measurement", "实测")],
             [
                 [t("Host", "宿主机"), env["platform"]],
+                ["CPU", env["cpu"]],
                 [t("Physical cores / logical CPUs", "物理核 / 逻辑 CPU"), capacities],
                 [
                     t("Host memory / Docker memory", "宿主机 / Docker 内存"),
@@ -215,7 +231,7 @@ def evaluation(data, env, zh, figs):
     a(
         table(
             [
-                t("Run", "轮次"),
+                t("Replicate", "轮次"),
                 t("Pages", "页面"),
                 t("Edges", "有向边"),
                 t("Wrong length / SHA", "错误长度 / SHA"),
@@ -226,7 +242,7 @@ def evaluation(data, env, zh, figs):
             ],
             [
                 [
-                    r["run_id"],
+                    r["replicate"],
                     fmt(r["successful_pages"]),
                     fmt(r["observed_edges"]),
                     f"{fmt(r['wrong_body_bytes'])} / {fmt(r['wrong_sha256'])}",
@@ -270,8 +286,8 @@ def evaluation(data, env, zh, figs):
                 "性能交叉点可能随网络并发、文档大小和启动开销而变化。",
             ),
             t(
-                "Both HTTP clients request the same 2,048 URLs from a loopback SimWeb with 25 ms response delay. Four concurrency limits use identical timeout, per-host rate/concurrency and body checks. Parsing uses 256 jobs of identical input per load, including the same byte/hash/link verification. Larger documents replicate real link subtrees. Cold timing includes executor startup, dispatch, transfer and teardown. Warm timing reuses the executor.",
-                "两个 HTTP 客户端均向固定 25 ms 延迟的本机 SimWeb 发送同一序列的 2,048 个请求，使用相同的超时、Host 速率与并发限制，并核对成功正文。两种解析负载分别使用 256 个相同输入任务并核对字节、摘要和完整链接结果。大文档复制真实链接子树。冷启动窗口包含创建、提交、传输与关闭执行器，稳态窗口复用预热后的执行器。",
+                "Both HTTP clients make the same 2,048 requests across 512 distinct URLs from a loopback SimWeb with 25 ms response delay. Four concurrency limits use identical timeout, per-host rate/concurrency and body checks. Parsing uses 256 jobs of identical input per load, including the same byte/hash/link verification. Larger documents replicate real link subtrees. Cold timing includes executor startup, dispatch, transfer and teardown. Warm timing reuses the executor.",
+                "两个 HTTP 客户端均向固定 25 ms 延迟的本机 SimWeb 发送同一序列的 2,048 个请求，覆盖 512 个不同 URL，使用相同的超时、Host 速率与并发限制，并核对成功正文。两种解析负载分别使用 256 个相同输入任务并核对字节、摘要和完整链接结果。大文档复制真实链接子树。冷启动窗口包含创建、提交、传输与关闭执行器，稳态窗口复用预热后的执行器。",
             ),
         )
     )
@@ -305,8 +321,8 @@ def evaluation(data, env, zh, figs):
             )
             + ", ".join(io)
             + t(
-                ". Read these alongside achieved concurrency, success rates and server load. The HTTP/1.0 thread-per-request origin can impose a ceiling shared by both clients.",
-                "。判断收益时应同时看实际并发、成功率与靶场负载。HTTP/1.0 和靶场逐请求线程模型会限制两种客户端。",
+                ". Read these alongside achieved concurrency, success rates and server load. The HTTP/1.0 thread-per-request origin is a potential shared limit.",
+                "。判断收益时应同时看实际并发、成功率与靶场负载。HTTP/1.0 与靶场逐请求线程模型是两种客户端共同面临的潜在限制。",
             )
         )
     if faster["async"] and faster["thread"]:
@@ -477,6 +493,22 @@ def evaluation(data, env, zh, figs):
                 )
             )
     a(mdplots("E4"))
+    recovered = [
+        r
+        for r in data["trials"]
+        if r["experiment_id"] == "E4" and r["status"] == "valid" and r["condition_id"] != "control"
+    ]
+    if recovered:
+        held = sum(int(r["recoveries"]) for r in recovered)
+        repeat_gets = sum(int(r["duplicate_page_requests"]) for r in recovered)
+        repeat_pages = sum(int(r["duplicate_successes"]) for r in recovered)
+        repeat_edges = sum(int(r["duplicate_edge_records"]) for r in recovered)
+        a(
+            t(
+                f"Across {len(recovered)} kill runs, successors completed all {held} identified original deliveries. SimWeb counted {repeat_gets} repeated physical page requests. Independent scoring found {repeat_pages} duplicate SQL pages and {repeat_edges} duplicate edges.",
+                f"{len(recovered)} 轮强杀试验共追踪 {held} 条原交付，全部由接管者完成。SimWeb 实测 {repeat_gets} 次重复物理页面请求，独立对账发现 {repeat_pages} 条重复持久化页面、{repeat_edges} 条重复边。",
+            )
+        )
     if data["ttl"]:
         ttl = {(r["condition"], r["metric"]): r for r in data["ttl"]}
         a(t("### Sensitivity to expiry periods", "### 有效期敏感性补充"))
@@ -521,6 +553,15 @@ def evaluation(data, env, zh, figs):
                 tests,
             )
         )
+        short = ttl["short", "drain_ms"]["mean"]
+        long = ttl["long", "drain_ms"]["mean"]
+        if short and long:
+            a(
+                t(
+                    f"Mean time to complete all original deliveries was {fmt(float(short) / 1000)} s with short expiry periods and {fmt(float(long) / 1000)} s with long periods. Heartbeat and renewal intervals remained 2 s and 3 s. Different counts of in-flight deliveries and the separate supplementary block also contribute to variation.",
+                    f"短有效期组恢复全部原交付平均为 {fmt(float(short) / 1000)} 秒，长有效期组为 {fmt(float(long) / 1000)} 秒，心跳和续约周期始终保持 2 秒和 3 秒。各轮冻结的实际交付数及补充区组的执行时段也会影响结果。",
+                )
+            )
         a(
             t(
                 "Other expirations count distinct sessions outside the intentionally killed one. These observations cannot estimate a production false-expiry probability or separate the member timeout from the partition timeout. Redis command rate includes both control and data work. Detailed trial values retain the injection and recovery evidence.",
@@ -635,6 +676,14 @@ def evaluation(data, env, zh, figs):
                 f"业务期加统一 90 秒观测尾期，KEDA 平均期望副本占用为 {fmt(elastic)} 副本秒，相对固定 4 副本的变化为 {fmt((elastic / fixed - 1) * 100)}%。积分采用相邻观测的左端值，实际 Pod 与有效会话另行积分。该结论受实验批次延迟约束。",
             )
         )
+        business_share = field("E6", "elastic", "desired_business_savings_fraction")
+        if business_share is not None:
+            a(
+                t(
+                    f"During crawling alone, mean desired occupancy was only {fmt(100 * business_share)}% below Fixed-4. Most of the measured saving accrued during the common observation tail. Mean time from the first observed over-target sample to increased desired replicas was {value('E6', 'elastic', 'decision_seconds')} s. Newly added Parsers first completed work {value('E6', 'elastic', 'capacity_seconds')} s after the desired count rose. Sampling and readiness probes determine the resolution of those milestones.",
+                    f"单看业务处理窗口，KEDA 的期望副本秒较 Fixed-4 仅少 {fmt(100 * business_share)}%，节省的容量主要出现在共同观测尾期。积压首次被采到超过阈值至期望副本增加平均需 {value('E6', 'elastic', 'decision_seconds')} 秒。期望副本增加后，平均 {value('E6', 'elastic', 'capacity_seconds')} 秒观测到新 Parser 完成任务。采样周期和就绪探针限制了里程碑的测量精度。",
+                )
+            )
         one_time = field("E6", "fixed-1", "business_seconds")
         four_time = field("E6", "fixed-4", "business_seconds")
         if one_time and four_time and auto_time is not None:
@@ -645,14 +694,17 @@ def evaluation(data, env, zh, figs):
                 )
             )
     a(mdplots("E6"))
-    for name, measured in data["natural"]:
+    for n, (_, measured) in enumerate(data["natural"], 1):
         a(t("### Supplementary run without injected delay", "### 无人工延迟的单轮观察"))
         a(
             t(
-                f"With zero added parser wait, run `{name}` completed {fmt(measured['successful_pages'])} pages and {fmt(measured['observed_edges'])} edges in {fmt(measured['business_seconds'])} s. Peak desired and Ready Parsers were {fmt(measured['max_desired'])} and {fmt(measured['max_ready'])}. Peak measured lag + PEL was {fmt(measured['peak_delivery_work'])}. The three primary strategies above retain their common 120 ms delay. This additional observation has one sample.",
-                f"关闭解析附加等待后，`{name}` 用 {fmt(measured['business_seconds'])} 秒处理 {fmt(measured['successful_pages'])} 页及 {fmt(measured['observed_edges'])} 条边，全部通过独立校验。期望和就绪 Parser 峰值分别为 {fmt(measured['max_desired'])} 和 {fmt(measured['max_ready'])}，可测 lag + PEL 峰值为 {fmt(measured['peak_delivery_work'])}。上文三种主要策略均保持 120 ms 延迟，本项仅一次观察。",
+                f"Zero-delay observation `E6-natural-o{n}` completed {fmt(measured['successful_pages'])} pages and {fmt(measured['observed_edges'])} edges in {fmt(measured['business_seconds'])} s. Peak desired and Ready Parsers were {fmt(measured['max_desired'])} and {fmt(measured['max_ready'])}. Peak measured lag + PEL was {fmt(measured['peak_delivery_work'])}. This single observation has no zero-delay fixed-capacity control to quantify a speedup.",
+                f"零附加延迟观测 `E6-natural-o{n}` 在 {fmt(measured['business_seconds'])} 秒内处理 {fmt(measured['successful_pages'])} 页及 {fmt(measured['observed_edges'])} 条边，全部通过独立校验。期望和就绪 Parser 峰值分别为 {fmt(measured['max_desired'])} 和 {fmt(measured['max_ready'])}，可测 lag + PEL 峰值为 {fmt(measured['peak_delivery_work'])}。本项仅一次观察，缺少同条件固定容量对照，无法估计无延迟负载的加速比。",
             )
-            + " [Protocol](../experiments/natural-load.md)"
+            + t(
+                " [Protocol](../experiments/natural-load.md) · [Measurements](../experiments/results/e6-natural.csv) · [Observed time series](../experiments/results/e6-natural-timeline.csv)",
+                " [协议](../experiments/natural-load.md) · [观测数据](../experiments/results/e6-natural.csv) · [实测时间序列](../experiments/results/e6-natural-timeline.csv)",
+            )
         )
     a(t("## E7. Exact and probabilistic admission", "## E7　精确与概率去重"))
     a(
@@ -743,11 +795,19 @@ def evaluation(data, env, zh, figs):
             savings = 100 * (1 - measured / exact_bytes)
             a(
                 t(
-                    f"{condition}: mean Redis key memory was {fmt(savings)}% below SET in the 160,000-key microbenchmark. In the separate 20,000-page HTTP traversal that policy missed {fmt(loss)} pages on average.",
-                    f"{condition} 的 Redis 键内存在 16 万个输入的微基准中比 SET 平均少 {fmt(savings)}%。在另行进行的 2 万页 HTTP 遍历中，该策略平均缺失 {fmt(loss)} 页。",
+                    f"{condition}: mean Redis key memory was {fmt(savings)}% below SET in the microbenchmark with 160,000 distinct URL inputs per Redis key. In the separate 20,000-page HTTP traversal that policy missed {fmt(loss)} pages on average.",
+                    f"{condition} 的 Redis 键内存在每个 Redis 键接收 16 万个不同 URL 输入的微基准中比 SET 平均少 {fmt(savings)}%。在另行进行的 2 万页 HTTP 遍历中，该策略平均缺失 {fmt(loss)} 页。",
                 )
             )
     a(mdplots("E7"))
+    audited = [r for r in data["trials"] if r["experiment_id"] == "E7B" and r["status"] == "valid"]
+    if audited and all(int(row["indirect_missing_urls"]) == 0 for row in audited):
+        a(
+            t(
+                f"Across all {len(audited)} traversals every missing page had itself been discovered and falsely rejected. No page became unreachable solely because all paths to it were blocked. The same site graph and discovery order were used in every replicate. A graph with bottleneck links can propagate a false rejection differently.",
+                f"{len(audited)} 轮遍历中，每个漏页都曾被真实发现并直接误拒，间接失访为零。三轮使用同一图和发现顺序，有单一必经链接的其他图可能进一步放大覆盖损失。",
+            )
+        )
     a(t("## Cross-study interpretation", "## 综合讨论"))
     if e1 and field("E7B", "p01", "missing_pages") is not None:
         a(
@@ -797,6 +857,16 @@ def evaluation(data, env, zh, figs):
         )
     )
     a(t("## Reproduce the study", "## 复现说明"))
+    a(
+        t(
+            "To verify the public statistics and redraw all 14 figures from the small published dataset, run the following commands from the repository root.",
+            "从仓库根目录执行以下命令，即可使用公开的小型数据集复算统计并重绘全部 14 张图。",
+        )
+    )
+    a("""```sh
+python -m pip install -r experiments/requirements-analysis.txt
+python scripts/p7_publish.py redraw
+```""")
     a(
         t(
             "Use the project Python 3.12 environment and follow the prerequisites in the protocol and study guides. Run one scheduler at a time. Each attempt writes to a new directory. Statistics and figures can be regenerated independently after raw trials are available.",
