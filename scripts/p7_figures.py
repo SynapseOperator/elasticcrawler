@@ -104,8 +104,15 @@ class Figures:
         if not self.annotations:
             plt.close(fig)
             return
-        for ext in ("png", "svg"):
-            fig.savefig(self.out / (id + "." + ext), dpi=300)
+        fig.savefig(self.out / (id + ".png"), dpi=300)
+        vector = self.out / (id + ".svg")
+        fig.savefig(vector, metadata={"Date": None})
+        # Matplotlib emits spaces at line breaks inside SVG paths. The newline
+        # already separates coordinates, so keep the versioned text diff clean.
+        lines = vector.read_text(encoding="utf8").splitlines()
+        vector.write_text(
+            "\n".join(line.rstrip() for line in lines) + "\n", encoding="utf8", newline="\n"
+        )
         plt.close(fig)
         indices = {r["run_id"] for r in self.coords if r["figure"] == id}
         self.captions.append(
@@ -700,7 +707,11 @@ def render(records, root: Path, out: Path, timelines=None):
             [
                 common("Key memory", "MiB", labs, bloom, "key_memory_bytes", 1 / 2**20),
                 common(
-                    "Per attempted unique URL", "Bytes/URL", labs, bloom, "bytes_per_attempted_url"
+                    "Bloom memory per attempted URL",
+                    "Bytes/URL",
+                    labs[1:],
+                    [("Bloom", opts[1:])],
+                    "bytes_per_attempted_url",
                 ),
                 common(
                     "False-positive queries",
